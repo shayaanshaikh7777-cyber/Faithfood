@@ -14,11 +14,13 @@ import {
   X,
 } from 'lucide-react';
 import { useFaithFood } from '@/context/FaithFoodContext';
+import { useCmsConfig } from '@/hooks/useCmsConfig';
 
 export function Navbar() {
   const { state, isOnline, pendingOfflineCount, isSyncing, lastSyncNotice, syncOfflineQueueNow } =
     useFaithFood();
-  const { cms, reviews } = state;
+  const { cms } = useCmsConfig();
+  const { reviews } = state;
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const { scrollYProgress } = useScroll();

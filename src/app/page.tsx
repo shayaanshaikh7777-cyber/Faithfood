@@ -24,6 +24,7 @@ import {
   Mail,
   MapPin,
   MessageSquareHeart,
+  Moon,
   Package,
   Phone,
   Pin,
@@ -34,6 +35,7 @@ import {
   Utensils,
 } from 'lucide-react';
 import { useFaithFood } from '@/context/FaithFoodContext';
+import { useCmsConfig } from '@/hooks/useCmsConfig';
 import { DAYS_OF_WEEK, getCurrentDayName } from '@/lib/seedData';
 import { DayOfWeek, MealType, ReviewGrade, ReviewLanguage } from '@/types/faithfood';
 import { HajjiReviewModal } from '@/components/HajjiReviewModal';
@@ -227,7 +229,8 @@ const heroItem = {
 
 export default function HomePage() {
   const { state } = useFaithFood();
-  const { cms, menu, reviews } = state;
+  const { cms, menu } = useCmsConfig();
+  const { reviews } = state;
 
   const [selectedDay, setSelectedDay] = useState<DayOfWeek>('Sunday');
   const [mealFilter, setMealFilter] = useState<'ALL' | 'Breakfast' | 'Lunch' | 'Dinner'>('ALL');
@@ -787,9 +790,32 @@ export default function HomePage() {
       <footer id="contact" className="bg-[#160222] py-12 text-[#F4EFE6]">
         <div className="mx-auto grid max-w-7xl gap-8 px-4 sm:px-6 md:grid-cols-4">
           <div>
-            <h3 className="font-serif-display text-xl font-extrabold text-[#FBBF24]">
-              {cms.brandName}
-            </h3>
+            <div className="flex items-center gap-3">
+              <div
+                className={`relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden bg-gradient-to-br from-[#3B0A54] to-[#240436] shadow-md ring-2 ring-[#FBBF24]/50 ${
+                  cms.logoShape === 'circle'
+                    ? 'rounded-full'
+                    : cms.logoShape === 'square'
+                    ? 'rounded-md'
+                    : 'rounded-xl'
+                }`}
+              >
+                {cms.logoUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={cms.logoUrl} alt={cms.brandName} className="h-full w-full bg-white object-contain" />
+                ) : (
+                  <>
+                    <Moon className="absolute right-1.5 top-1.5 h-3 w-3 text-[#FBBF24]" />
+                    <span className="font-serif-display text-lg font-extrabold tracking-tight text-[#FBBF24]">
+                      {cms.logoText || 'FF'}
+                    </span>
+                  </>
+                )}
+              </div>
+              <h3 className="font-serif-display text-xl font-extrabold text-[#FBBF24]">
+                {cms.brandName}
+              </h3>
+            </div>
             <p className="mt-2 text-xs leading-relaxed text-[#E8DEC8]">{cms.heroTagline}</p>
             <div className="mt-4 space-y-1.5 text-xs">
               {cms.phones.map((ph) => (

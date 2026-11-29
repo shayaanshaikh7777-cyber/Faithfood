@@ -1,0 +1,124 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import { INITIAL_CMS, INITIAL_MENU } from '@/lib/seedData';
+import { CmsConfigPayload, fetchCmsConfigRow, getSupabaseClient, upsertCmsConfigRow } from '@/lib/supabase';
+import { CmsConfig, WeeklyMenu } from '@/types/faithfood';
+import { useFaithFood } from '@/context/FaithFoodContext';
+
+const CMS_LOCAL_KEY = 'ffi_cms_config_v1';
+const CMS_CHANNEL = 'ffi_cms_realtime_v1';
+
+export function useCmsConfig() {
+  const { state, dispatchAction } = useFaithFood();
+  const [cms, setCms] = useState<CmsConfig>(state.cms || INITIAL_CMS);
+  const [menu, setMenu] = useState<WeeklyMenu>(state.menu || INITIAL_MENU);
+  const [isSaving, setIsSaving] = useState(false);
+
+  const persistMirror = useCallback((payload: CmsConfigPayload) => {
+    try {
+      localStorage.setItem(CMS_LOCAL_KEY, JSON.stringify(payload));
+    } catch {
+      // ignore quota errors
+    }
+  }, []);
+
+  // Load from localStorage mirror + fetch latest cms_config from Supabase (bypassing static cache)
+  useEffect(() => {
+    Promise.resolve().then(() => {
+      try {
+        const cached = localStorage.getItem(CMS_LOCAL_KEY);
+        if (cached) {
+          const parsed = JSON.parse(cached) as Partial<CmsConfigPayload>;
+          if (parsed.cms) setCms(parsed.cms);
+          if (parsed.menu) setMenu(parsed.menu);
+        }
+      } catch {
+        // ignore
+      }
+    });
+
+    fetchCmsConfigRow().then((remote) => {
+      if (remote) {
+        setCms(remote.cms);
+        setMenu(remote.menu);
+        persistMirror(remote);
+      }
+    });
+
+    // Cross-tab BroadcastChannel
+    let bc: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      bc = new BroadcastChannel(CMS_CHANNEL);
+      bc.onmessage = (ev) => {
+        if (ev.data?.type === 'CMS_UPDATED' && ev.data.payload) {
+          const p = ev.data.payload as CmsConfigPayload;
+          setCms(p.cms);
+          setMenu(p.menu);
+          persistMirror(p);
+        }
+      };
+    }
+
+    // Supabase Realtime subscription on id=eq.cms_config
+    const supabase = getSupabaseClient();
+    const channel = supabase
+      ? supabase
+          .channel('faith-food-cms-config-realtime')
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'faith_food_state', filter: 'id=eq.cms_config' },
+            (payload) => {
+              const next = (payload.new as { state?: CmsConfigPayload } | null)?.state;
+              if (next?.cms && next?.menu) {
+                setCms(next.cms);
+                setMenu(next.menu);
+                persistMirror(next);
+              }
+            }
+          )
+          .subscribe()
+      : null;
+
+    return () => {
+      bc?.close();
+      if (supabase && channel) {
+        supabase.removeChannel(channel);
+      }
+    };
+  }, [persistMirror]);
+
+  const saveCmsConfig = useCallback(
+    async (nextCms: CmsConfig, nextMenu: WeeklyMenu): Promise<{ ok: boolean; error?: string }> => {
+      setIsSaving(true);
+      const payload: CmsConfigPayload = {
+        cms: nextCms,
+        menu: nextMenu,
+        updatedAt: new Date().toISOString(),
+      };
+
+      setCms(nextCms);
+      setMenu(nextMenu);
+      persistMirror(payload);
+
+      if (typeof BroadcastChannel !== 'undefined') {
+        const bc = new BroadcastChannel(CMS_CHANNEL);
+        bc.postMessage({ type: 'CMS_UPDATED', payload });
+        bc.close();
+      }
+
+      const supaRes = await upsertCmsConfigRow(payload);
+      await dispatchAction({ type: 'UPDATE_CMS', cms: nextCms });
+      await dispatchAction({ type: 'UPDATE_MENU', menu: nextMenu });
+      setIsSaving(false);
+
+      if (!supaRes.ok) {
+        return { ok: false, error: supaRes.error };
+      }
+      return { ok: true };
+    },
+    [dispatchAction, persistMirror]
+  );
+
+  return { cms, menu, isSaving, saveCmsConfig };
+}

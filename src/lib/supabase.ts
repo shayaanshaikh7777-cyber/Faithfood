@@ -1,5 +1,5 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { FaithFoodState } from '@/types/faithfood';
+import { CmsConfig, FaithFoodState, WeeklyMenu } from '@/types/faithfood';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
@@ -44,5 +44,51 @@ export async function pushSupabaseState(state: FaithFoodState): Promise<boolean>
     return !error;
   } catch {
     return false;
+  }
+}
+
+export interface CmsConfigPayload {
+  cms: CmsConfig;
+  menu: WeeklyMenu;
+  updatedAt?: string;
+}
+
+export async function fetchCmsConfigRow(): Promise<CmsConfigPayload | null> {
+  const client = getSupabaseClient();
+  if (!client) return null;
+  try {
+    const { data, error } = await client
+      .from('faith_food_state')
+      .select('state')
+      .eq('id', 'cms_config')
+      .maybeSingle();
+    if (error || !data?.state) return null;
+    const payload = data.state as Partial<CmsConfigPayload>;
+    if (!payload.cms || !payload.menu) return null;
+    return payload as CmsConfigPayload;
+  } catch {
+    return null;
+  }
+}
+
+export async function upsertCmsConfigRow(
+  payload: CmsConfigPayload
+): Promise<{ ok: boolean; error?: string }> {
+  const client = getSupabaseClient();
+  if (!client) {
+    return { ok: true }; // Offline/local mode when Supabase env vars are not set
+  }
+  try {
+    const { error } = await client.from('faith_food_state').upsert({
+      id: 'cms_config',
+      state: { ...payload, updatedAt: new Date().toISOString() },
+      updated_at: new Date().toISOString(),
+    });
+    if (error) {
+      return { ok: false, error: error.message };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Supabase upsert failed' };
   }
 }

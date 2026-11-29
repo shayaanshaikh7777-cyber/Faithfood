@@ -15,6 +15,7 @@ import {
   EyeOff,
   FileSpreadsheet,
   Flame,
+  Loader2,
   Lock,
   LogOut,
   MapPin,
@@ -44,6 +45,7 @@ import {
 } from 'lucide-react';
 import { SupervisorQrCards } from '@/components/SupervisorQrCards';
 import { useFaithFood } from '@/context/FaithFoodContext';
+import { useCmsConfig } from '@/hooks/useCmsConfig';
 import {
   DAYS_OF_WEEK,
   getCurrentMealType,
@@ -180,6 +182,7 @@ function DeliveryCountdownTimer({
 
 export default function MasterAdminPage() {
   const { state, dispatchAction, isOnline, pendingOfflineCount } = useFaithFood();
+  const { cms: liveCms, menu: liveMenu, isSaving: isCmsSaving, saveCmsConfig } = useCmsConfig();
 
   // Auth State
   const [authenticated, setAuthenticated] = useState(false);
@@ -203,8 +206,9 @@ export default function MasterAdminPage() {
   };
 
   // Tab 1: CMS State
-  const [cmsDraft, setCmsDraft] = useState<CmsConfig>(state.cms);
-  const [menuDraft, setMenuDraft] = useState<WeeklyMenu>(state.menu);
+  const [cmsDraft, setCmsDraft] = useState<CmsConfig>(liveCms);
+  const [menuDraft, setMenuDraft] = useState<WeeklyMenu>(liveMenu);
+  const [cmsError, setCmsError] = useState<string | null>(null);
   const [editDay, setEditDay] = useState<DayOfWeek>('Sunday');
   const [editMeal, setEditMeal] = useState<MealType>('Lunch');
   const [newDishName, setNewDishName] = useState('');
@@ -284,19 +288,59 @@ export default function MasterAdminPage() {
   const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setCmsDraft((prev) => ({ ...prev, logoUrl: reader.result as string }));
+
+    // SVG can be read directly if under 150 KB
+    if (file.type === 'image/svg+xml') {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          setCmsDraft((prev) => ({ ...prev, logoUrl: reader.result as string }));
+        }
+      };
+      reader.readAsDataURL(file);
+      return;
+    }
+
+    // Resize & compress PNG/JPG/WebP on offscreen HTML5 <canvas> (max height 120px, <150 KB)
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const maxH = 120;
+      const scale = img.height > maxH ? maxH / img.height : 1;
+      const w = Math.max(1, Math.round(img.width * scale));
+      const h = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(img, 0, 0, w, h);
+        let dataUrl = canvas.toDataURL('image/webp', 0.86);
+        if (dataUrl.length > 150 * 1024) {
+          dataUrl = canvas.toDataURL('image/webp', 0.65);
+        }
+        setCmsDraft((prev) => ({ ...prev, logoUrl: dataUrl }));
       }
+      URL.revokeObjectURL(objectUrl);
     };
-    reader.readAsDataURL(file);
+    img.onerror = () => URL.revokeObjectURL(objectUrl);
+    img.src = objectUrl;
+  };
+
+  const handlePublishAllCms = async () => {
+    setCmsError(null);
+    const res = await saveCmsConfig(cmsDraft, menuDraft);
+    if (!res.ok) {
+      setCmsError(res.error || 'Failed to publish to Supabase.');
+      return;
+    }
+    showToast('Published Live to Website!');
   };
 
   const saveMenu = async (next: WeeklyMenu, msg?: string) => {
     setMenuDraft(next);
-    await dispatchAction({ type: 'UPDATE_MENU', menu: next });
-    if (msg) showToast(msg);
+    const res = await saveCmsConfig(cmsDraft, next);
+    if (res.ok && msg) showToast(msg);
   };
 
   const moveDish = async (index: number, dir: -1 | 1) => {
@@ -604,17 +648,24 @@ export default function MasterAdminPage() {
                     </button>
                     <button
                       type="button"
-                      onClick={async () => {
-                        await dispatchAction({ type: 'UPDATE_CMS', cms: cmsDraft });
-                        showToast('Published CMS updates to Public Website (/)!');
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#240436] px-4 py-2 text-xs font-extrabold text-[#FBBF24] shadow"
+                      disabled={isCmsSaving}
+                      onClick={handlePublishAllCms}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#240436] px-4 py-2 text-xs font-extrabold text-[#FBBF24] shadow disabled:opacity-60"
                     >
-                      <Save className="h-4 w-4" />
-                      Publish to Website
+                      {isCmsSaving ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Save className="h-4 w-4" />
+                      )}
+                      {isCmsSaving ? 'Publishing...' : 'Save & Publish Changes'}
                     </button>
                   </div>
                 </div>
+                {cmsError && (
+                  <p className="rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800">
+                    {cmsError}
+                  </p>
+                )}
 
                 {/* Live Emblem Preview + Logo Upload */}
                 <div className="grid gap-4 rounded-2xl border border-[#E8DEC8] bg-[#F4EFE6]/60 p-4 sm:grid-cols-2">
@@ -677,9 +728,9 @@ export default function MasterAdminPage() {
                       <button
                         type="button"
                         onClick={() => setCmsDraft({ ...cmsDraft, logoUrl: '' })}
-                        className="text-xs font-bold text-rose-600 hover:underline"
+                        className="rounded-xl bg-rose-100 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-200"
                       >
-                        Reset Emblem
+                        Remove Custom Logo
                       </button>
                     )}
                   </div>
@@ -885,19 +936,46 @@ export default function MasterAdminPage() {
               <div className="glass-card space-y-4 rounded-3xl p-6">
                 <div className="flex items-center justify-between">
                   <h3 className="font-serif-display text-lg font-extrabold text-[#240436]">
-                    Saudi Partners, Package Pricing &amp; Offices Editor
+                    Directors, Saudi Partners, Package Pricing &amp; Offices Editor
                   </h3>
                   <button
                     type="button"
-                    onClick={async () => {
-                      await dispatchAction({ type: 'UPDATE_CMS', cms: cmsDraft });
-                      showToast('Partners, Pricing & Offices published!');
-                    }}
-                    className="inline-flex items-center gap-1 rounded-xl bg-[#240436] px-4 py-2 text-xs font-extrabold text-[#FBBF24]"
+                    disabled={isCmsSaving}
+                    onClick={handlePublishAllCms}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#240436] px-4 py-2 text-xs font-extrabold text-[#FBBF24] disabled:opacity-60"
                   >
-                    <Save className="h-3.5 w-3.5" />
-                    Save All
+                    {isCmsSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                    Save &amp; Publish Changes
                   </button>
+                </div>
+
+                {/* Directors Editor */}
+                <div className="grid gap-4 sm:grid-cols-2">
+                  {cmsDraft.team.slice(0, 2).map((dir, idx) => (
+                    <div key={dir.id} className="space-y-2 rounded-2xl border border-[#E8DEC8] bg-white p-4">
+                      <p className="text-[11px] font-extrabold text-[#3B0A54]">Director #{idx + 1}</p>
+                      <input
+                        type="text"
+                        value={dir.name}
+                        onChange={(e) => {
+                          const next = [...cmsDraft.team];
+                          next[idx] = { ...dir, name: e.target.value };
+                          setCmsDraft({ ...cmsDraft, team: next });
+                        }}
+                        className="w-full rounded-lg border border-[#E8DEC8] px-2.5 py-1.5 text-xs font-bold"
+                      />
+                      <input
+                        type="text"
+                        value={dir.role}
+                        onChange={(e) => {
+                          const next = [...cmsDraft.team];
+                          next[idx] = { ...dir, role: e.target.value };
+                          setCmsDraft({ ...cmsDraft, team: next });
+                        }}
+                        className="w-full rounded-lg border border-[#E8DEC8] px-2.5 py-1.5 text-xs"
+                      />
+                    </div>
+                  ))}
                 </div>
 
                 <div className="grid gap-4 sm:grid-cols-2">
