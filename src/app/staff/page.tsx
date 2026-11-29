@@ -6,7 +6,11 @@ import {
   AlertTriangle,
   Building2,
   CheckCircle2,
+  ClipboardCheck,
   Flame,
+  MapPin,
+  Navigation,
+  PauseCircle,
   ShieldCheck,
   Truck,
   Volume2,
@@ -30,6 +34,7 @@ export default function StaffFieldAppPage() {
   const { state, dispatchAction, isOnline, pendingOfflineCount } = useFaithFood();
 
   const [myBuilding, setMyBuilding] = useState<number>(4);
+  const [staffId, setStaffId] = useState<string>('SUP01');
   const [currentDay, setCurrentDay] = useState(() => 'Sunday' as ReturnType<typeof getCurrentDayName>);
   const [mealType, setMealType] = useState<MealType>('Lunch');
   const [itemName, setItemName] = useState('Rumali Roti');
@@ -40,16 +45,67 @@ export default function StaffFieldAppPage() {
   const [audioUnlocked, setAudioUnlocked] = useState(false);
   const [sirenTesting, setSirenTesting] = useState(false);
 
+  // GPS Watch + Desktop Simulator
+  const [gpsSharing, setGpsSharing] = useState(false);
+  const [demoGpsSim, setDemoGpsSim] = useState(false);
+
+  // Quick Meal Closing Entry
+  const [closingMeal, setClosingMeal] = useState<MealType>('Lunch');
+  const [closingDispatched, setClosingDispatched] = useState<number>(65);
+  const [closingLeftover, setClosingLeftover] = useState<number>(3);
+
   // Per-alert self-claim inputs
   const [claimQtyMap, setClaimQtyMap] = useState<Record<string, number>>({});
   const [claimEtaMap, setClaimEtaMap] = useState<Record<string, number>>({});
 
   useEffect(() => {
     Promise.resolve().then(() => {
+      const m = getCurrentMealType();
       setCurrentDay(getCurrentDayName());
-      setMealType(getCurrentMealType());
+      setMealType(m);
+      setClosingMeal(m);
     });
   }, []);
+
+  // Real browser navigator.geolocation.watchPosition
+  useEffect(() => {
+    if (!gpsSharing || typeof navigator === 'undefined' || !('geolocation' in navigator)) return;
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        // Normalize Makkah/Azizia lat/lng or any coords to 10-90 grid
+        const normX = Math.abs(Math.round((pos.coords.longitude * 1000) % 80)) + 10;
+        const normY = Math.abs(Math.round((pos.coords.latitude * 1000) % 80)) + 10;
+        dispatchAction({
+          type: 'UPDATE_STAFF_LOCATION',
+          staffId,
+          mapX: normX,
+          mapY: normY,
+          assignedBuilding: myBuilding,
+        });
+      },
+      () => {},
+      { enableHighAccuracy: true, maximumAge: 5000 }
+    );
+    return () => navigator.geolocation.clearWatch(watchId);
+  }, [gpsSharing, staffId, myBuilding, dispatchAction]);
+
+  // Desktop Demo GPS Simulator
+  useEffect(() => {
+    if (!demoGpsSim) return;
+    const id = setInterval(() => {
+      const b = state.buildings.find((x) => x.buildingNo === myBuilding);
+      const jitterX = (b?.latOffset || 50) + (Math.random() * 8 - 4);
+      const jitterY = (b?.lngOffset || 50) + (Math.random() * 8 - 4);
+      dispatchAction({
+        type: 'UPDATE_STAFF_LOCATION',
+        staffId,
+        mapX: Math.round(jitterX),
+        mapY: Math.round(jitterY),
+        assignedBuilding: myBuilding,
+      });
+    }, 3500);
+    return () => clearInterval(id);
+  }, [demoGpsSim, myBuilding, staffId, state.buildings, dispatchAction]);
 
   const todaysItems = state.menu[currentDay]?.[mealType] || [];
   const unclaimedAlerts = state.alerts.filter((a) => a.status === 'Unclaimed');
@@ -61,6 +117,21 @@ export default function StaffFieldAppPage() {
 
   return (
     <div className="mx-auto max-w-2xl px-4 py-6 sm:px-6">
+      {/* 5-Day Mina, Muzdalifah & Arafat Pause Banner */}
+      {state.minaPauseActive && (
+        <div className="mb-4 flex items-center gap-3 rounded-2xl border-2 border-[#F39C12] bg-amber-50 p-4 text-[#240436] shadow">
+          <PauseCircle className="h-6 w-6 shrink-0 text-[#D97706]" />
+          <div>
+            <p className="text-xs font-extrabold uppercase">
+              Mina, Muzdalifah &amp; Arafat 5-Day Mode ACTIVE
+            </p>
+            <p className="text-[11px] font-medium">
+              Regular Azizia building meal dispatches are paused by Admin during the 5 Hajj days.
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Flashing Priority Banner on Staff Screens */}
       {unclaimedAlerts.length > 0 && (
         <div className="emergency-pulse mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-gradient-to-r from-red-700 via-red-600 to-[#F39C12] p-4 text-white shadow-xl">
@@ -85,7 +156,7 @@ export default function StaffFieldAppPage() {
             <Building2 className="h-3.5 w-3.5" />
             STAFF FIELD APP
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => {
@@ -121,18 +192,56 @@ export default function StaffFieldAppPage() {
           <h1 className="font-serif-display text-xl font-extrabold text-white">
             Building #{String(myBuilding).padStart(2, '0')} Supervisor
           </h1>
-          <select
-            aria-label="Select Your Building"
-            value={myBuilding}
-            onChange={(e) => setMyBuilding(Number(e.target.value))}
-            className="rounded-xl border border-[#FBBF24]/50 bg-[#160222] px-3 py-2 text-xs font-extrabold text-[#FBBF24]"
+          <div className="flex gap-2">
+            <select
+              aria-label="Supervisor ID"
+              value={staffId}
+              onChange={(e) => setStaffId(e.target.value)}
+              className="rounded-xl border border-white/20 bg-[#160222] px-2.5 py-2 text-xs font-bold text-white"
+            >
+              {state.staff.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.id}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Select Your Building"
+              value={myBuilding}
+              onChange={(e) => setMyBuilding(Number(e.target.value))}
+              className="rounded-xl border border-[#FBBF24]/50 bg-[#160222] px-3 py-2 text-xs font-extrabold text-[#FBBF24]"
+            >
+              {state.buildings.map((b) => (
+                <option key={b.buildingNo} value={b.buildingNo}>
+                  Building #{String(b.buildingNo).padStart(2, '0')}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {/* Live GPS Sharing & Desktop Demo Simulator */}
+        <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-white/10 pt-3">
+          <button
+            type="button"
+            onClick={() => setGpsSharing((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-extrabold ${
+              gpsSharing ? 'bg-emerald-500 text-white' : 'bg-white/10 text-[#F4EFE6]'
+            }`}
           >
-            {state.buildings.map((b) => (
-              <option key={b.buildingNo} value={b.buildingNo}>
-                Building #{String(b.buildingNo).padStart(2, '0')}
-              </option>
-            ))}
-          </select>
+            <MapPin className="h-3.5 w-3.5" />
+            {gpsSharing ? 'Live GPS Sharing ON' : 'Share Live GPS'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setDemoGpsSim((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-extrabold ${
+              demoGpsSim ? 'bg-[#FBBF24] text-[#160222]' : 'bg-white/10 text-[#F4EFE6]'
+            }`}
+          >
+            <Navigation className="h-3.5 w-3.5" />
+            {demoGpsSim ? 'GPS Demo Sim: ON' : 'Desktop GPS Simulator'}
+          </button>
         </div>
       </div>
 
@@ -179,56 +288,44 @@ export default function StaffFieldAppPage() {
           <h2 className="font-serif-display text-lg font-extrabold">Send Food Shortage Alarm</h2>
         </div>
 
-        {/* 1-Tap Staples */}
-        <div>
-          <p className="mb-1.5 text-[11px] font-extrabold uppercase text-[#531274]">
-            1-Tap Quick Staples:
-          </p>
-          <div className="flex flex-wrap gap-1.5">
-            {ONE_TAP_STAPLES.map((s) => (
-              <button
-                key={s.label}
-                type="button"
-                onClick={() => {
-                  setItemName(s.item);
-                  setQty(s.qty);
-                  setUnit(s.unit);
-                }}
-                className={`rounded-full px-3 py-1.5 text-xs font-extrabold transition ${
-                  itemName === s.item && qty === s.qty
-                    ? 'bg-red-600 text-white'
-                    : 'bg-[#FBBF24]/25 text-[#240436] hover:bg-[#FBBF24]'
-                }`}
-              >
-                {s.label}
-              </button>
-            ))}
-          </div>
+        <div className="flex flex-wrap gap-1.5">
+          {ONE_TAP_STAPLES.map((s) => (
+            <button
+              key={s.label}
+              type="button"
+              onClick={() => {
+                setItemName(s.item);
+                setQty(s.qty);
+                setUnit(s.unit);
+              }}
+              className={`rounded-full px-3 py-1.5 text-xs font-extrabold transition ${
+                itemName === s.item && qty === s.qty
+                  ? 'bg-red-600 text-white'
+                  : 'bg-[#FBBF24]/25 text-[#240436] hover:bg-[#FBBF24]'
+              }`}
+            >
+              {s.label}
+            </button>
+          ))}
         </div>
 
-        {/* Auto-Loaded Today's Menu Items */}
-        <div>
-          <p className="mb-1.5 text-[11px] font-extrabold uppercase text-[#531274]">
-            Today&apos;s {currentDay} {mealType} Menu:
-          </p>
-          <div className="flex flex-wrap gap-1.5">
-            {todaysItems.map((d) => (
-              <button
-                key={d.id}
-                type="button"
-                onClick={() => {
-                  setItemName(d.name);
-                  setQty(1);
-                  setUnit('tray');
-                }}
-                className={`rounded-full px-3 py-1 text-xs font-bold ${
-                  itemName === d.name ? 'bg-red-600 text-white' : 'bg-purple-100 text-[#3B0A54]'
-                }`}
-              >
-                {d.name}
-              </button>
-            ))}
-          </div>
+        <div className="flex flex-wrap gap-1.5">
+          {todaysItems.map((d) => (
+            <button
+              key={d.id}
+              type="button"
+              onClick={() => {
+                setItemName(d.name);
+                setQty(1);
+                setUnit('tray');
+              }}
+              className={`rounded-full px-3 py-1 text-xs font-bold ${
+                itemName === d.name ? 'bg-red-600 text-white' : 'bg-purple-100 text-[#3B0A54]'
+              }`}
+            >
+              {d.name}
+            </button>
+          ))}
         </div>
 
         <div className="grid grid-cols-2 gap-3">
@@ -289,7 +386,7 @@ export default function StaffFieldAppPage() {
       </form>
 
       {/* Active Alerts to Claim ("MAIN DE RAHA HOON") */}
-      <div className="space-y-3">
+      <div className="mb-6 space-y-3">
         <h2 className="font-serif-display text-lg font-extrabold text-[#240436]">
           Active 30-Building Alerts ({state.alerts.filter((a) => a.status !== 'Delivered').length})
         </h2>
@@ -365,6 +462,86 @@ export default function StaffFieldAppPage() {
             </div>
           ))}
       </div>
+
+      {/* Quick Meal Closing Leftover Entry */}
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const b = state.buildings.find((x) => x.buildingNo === myBuilding);
+          const res = await dispatchAction({
+            type: 'UPSERT_INVENTORY',
+            record: {
+              buildingNo: myBuilding,
+              mealType: closingMeal,
+              date: new Date().toISOString().slice(0, 10),
+              activeHajjis: b?.activeHajjis || 160,
+              dispatchedQty: closingDispatched,
+              emergencyInQty: 0,
+              emergencyOutQty: 0,
+              leftoverWastageQty: closingLeftover,
+              unit: 'kg',
+            },
+          });
+          if (res.ok) {
+            showNotice(
+              res.offlineQueued
+                ? `Closing leftover saved offline for Building #${myBuilding}`
+                : `Logged ${closingMeal} closing stock for Building #${myBuilding}!`
+            );
+          }
+        }}
+        className="glass-card space-y-3 rounded-3xl p-5"
+      >
+        <div className="flex items-center gap-2 text-[#240436]">
+          <ClipboardCheck className="h-5 w-5 text-[#D97706]" />
+          <h2 className="font-serif-display text-lg font-extrabold">
+            Meal Closing Leftover Entry (Bldg #{String(myBuilding).padStart(2, '0')})
+          </h2>
+        </div>
+        <div className="grid grid-cols-3 gap-2">
+          <div>
+            <label className="mb-1 block text-[11px] font-bold text-[#531274]">Meal</label>
+            <select
+              aria-label="Closing Meal"
+              value={closingMeal}
+              onChange={(e) => setClosingMeal(e.target.value as MealType)}
+              className="w-full rounded-xl border border-[#E8DEC8] bg-white px-2.5 py-2 text-xs font-bold"
+            >
+              {MEAL_TYPES.filter((m) => m !== 'Evening Refreshment').map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-bold text-[#531274]">Dispatched (kg)</label>
+            <input
+              type="number"
+              min={0}
+              value={closingDispatched}
+              onChange={(e) => setClosingDispatched(Number(e.target.value))}
+              className="w-full rounded-xl border border-[#E8DEC8] bg-white px-2.5 py-2 text-xs font-bold"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-bold text-[#531274]">Leftover (kg)</label>
+            <input
+              type="number"
+              min={0}
+              value={closingLeftover}
+              onChange={(e) => setClosingLeftover(Number(e.target.value))}
+              className="w-full rounded-xl border border-[#E8DEC8] bg-white px-2.5 py-2 text-xs font-bold"
+            />
+          </div>
+        </div>
+        <button
+          type="submit"
+          className="w-full rounded-xl bg-[#240436] py-2.5 text-xs font-extrabold text-[#FBBF24] hover:bg-[#3B0A54]"
+        >
+          Submit Meal Closing Leftover
+        </button>
+      </form>
 
       <div className="mt-6 flex justify-between text-xs font-bold text-[#3B0A54]">
         <Link href="/" className="hover:underline">

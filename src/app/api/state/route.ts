@@ -57,6 +57,13 @@ type ActionPayload =
       buildingNo: number;
       status: 'Available' | 'Delivering Shortage' | 'At Building';
     }
+  | {
+      type: 'UPDATE_STAFF_LOCATION';
+      staffId: string;
+      mapX: number;
+      mapY: number;
+      assignedBuilding?: number;
+    }
   | { type: 'TOGGLE_MINA_PAUSE'; active: boolean }
   | {
       type: 'UPDATE_COVER_PACKAGE';
@@ -78,6 +85,7 @@ function applyAction(state: FaithFoodState, action: ActionPayload): { state: Fai
       return { state: { ...state, alerts: [action.alert, ...state.alerts] } };
 
     case 'CLAIM_ALERT': {
+      const targetAlert = state.alerts.find((a) => a.id === action.alertId);
       const alerts = state.alerts.map((a) => {
         if (a.id !== action.alertId) return a;
         const remaining = Math.max(0, a.remainingQty - action.claimedQty);
@@ -88,10 +96,47 @@ function applyAction(state: FaithFoodState, action: ActionPayload): { state: Fai
           claimedQty: (a.claimedQty || 0) + action.claimedQty,
           remainingQty: remaining,
           etaMinutes: action.etaMinutes,
-          status: (remaining === 0 ? 'Claimed' : 'Claimed') as AlertStatus,
+          status: 'Claimed' as AlertStatus,
         };
       });
-      return { state: { ...state, alerts } };
+
+      // Auto-update Emergency Transfers In (+) and Out (-) in inventory ledger
+      let inventory = [...state.inventory];
+      if (targetAlert) {
+        const today = new Date().toISOString().slice(0, 10);
+        const upsertTransfer = (bldgNo: number, deltaIn: number, deltaOut: number) => {
+          const idx = inventory.findIndex(
+            (r) => r.buildingNo === bldgNo && r.mealType === targetAlert.mealType
+          );
+          if (idx >= 0) {
+            inventory[idx] = {
+              ...inventory[idx],
+              emergencyInQty: inventory[idx].emergencyInQty + deltaIn,
+              emergencyOutQty: inventory[idx].emergencyOutQty + deltaOut,
+            };
+          } else {
+            const b = state.buildings.find((x) => x.buildingNo === bldgNo);
+            inventory = [
+              {
+                buildingNo: bldgNo,
+                mealType: targetAlert.mealType,
+                date: today,
+                activeHajjis: b?.activeHajjis || 160,
+                dispatchedQty: Math.round((b?.activeHajjis || 160) * 0.35),
+                emergencyInQty: deltaIn,
+                emergencyOutQty: deltaOut,
+                leftoverWastageQty: 2,
+                unit: 'kg',
+              },
+              ...inventory,
+            ];
+          }
+        };
+        upsertTransfer(targetAlert.buildingNo, action.claimedQty, 0);
+        upsertTransfer(action.claimedByBuilding, 0, action.claimedQty);
+      }
+
+      return { state: { ...state, alerts, inventory } };
     }
 
     case 'ASSIGN_ALERT': {
@@ -201,6 +246,21 @@ function applyAction(state: FaithFoodState, action: ActionPayload): { state: Fai
               lastSeen: 'Just now',
               mapX: building ? building.latOffset : s.mapX,
               mapY: building ? building.lngOffset : s.mapY,
+            }
+          : s
+      );
+      return { state: { ...state, staff } };
+    }
+
+    case 'UPDATE_STAFF_LOCATION': {
+      const staff = state.staff.map((s) =>
+        s.id === action.staffId
+          ? {
+              ...s,
+              mapX: Math.max(5, Math.min(95, action.mapX)),
+              mapY: Math.max(5, Math.min(95, action.mapY)),
+              assignedBuilding: action.assignedBuilding ?? s.assignedBuilding,
+              lastSeen: 'Live GPS',
             }
           : s
       );

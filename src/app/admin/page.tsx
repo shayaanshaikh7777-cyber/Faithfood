@@ -129,6 +129,7 @@ export default function MasterAdminPage() {
   const [alertUrgency, setAlertUrgency] = useState<AlertUrgency>('Critical');
 
   // Tab 3: Inventory State
+  const [ledgerMealFilter, setLedgerMealFilter] = useState<'Breakfast' | 'Lunch' | 'Dinner'>('Lunch');
   const [invBuilding, setInvBuilding] = useState(1);
   const [invMeal, setInvMeal] = useState<MealType>('Lunch');
   const [invDispatched, setInvDispatched] = useState(65);
@@ -1079,6 +1080,33 @@ export default function MasterAdminPage() {
           {/* TAB 3: 30-BUILDING FOOD INVENTORY & WASTAGE LEDGER */}
           {activeTab === 'inventory' && (
             <div className="space-y-6">
+              <div className="glass-card flex flex-wrap items-center justify-between gap-3 rounded-3xl p-5">
+                <div>
+                  <h2 className="font-serif-display text-xl font-extrabold text-[#240436]">
+                    30-Building Food Inventory &amp; Wastage Ledger
+                  </h2>
+                  <p className="text-xs text-[#531274]">
+                    Auto-syncs Emergency Transfers (+ / -) &amp; Supervisor Meal Closing Leftover entries
+                  </p>
+                </div>
+                <div className="flex gap-1.5">
+                  {(['Breakfast', 'Lunch', 'Dinner'] as const).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setLedgerMealFilter(m)}
+                      className={`rounded-full px-3.5 py-1.5 text-xs font-extrabold transition ${
+                        ledgerMealFilter === m
+                          ? 'bg-[#240436] text-[#FBBF24]'
+                          : 'bg-white text-[#240436] border border-[#E8DEC8]'
+                      }`}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
@@ -1109,7 +1137,7 @@ export default function MasterAdminPage() {
                 >
                   {state.buildings.map((b) => (
                     <option key={b.buildingNo} value={b.buildingNo}>
-                      Bldg #{b.buildingNo}
+                      Bldg #{String(b.buildingNo).padStart(2, '0')}
                     </option>
                   ))}
                 </select>
@@ -1147,66 +1175,90 @@ export default function MasterAdminPage() {
                 </button>
               </form>
 
-              <div tabIndex={0} role="region" aria-label="Stock Ledger" className="table-wrapper glass-card rounded-3xl p-2">
+              <div tabIndex={0} role="region" aria-label="30-Building Stock Ledger" className="table-wrapper glass-card rounded-3xl p-2">
                 <table className="text-left text-xs">
                   <thead className="bg-[#240436] text-[#FBBF24]">
                     <tr>
-                      <th className="px-4 py-3">Building</th>
-                      <th className="px-4 py-3">Meal</th>
-                      <th className="px-4 py-3">Hajjis</th>
-                      <th className="px-4 py-3">Dispatched</th>
-                      <th className="px-4 py-3">Transfers (+/-)</th>
-                      <th className="px-4 py-3">Wastage</th>
-                      <th className="px-4 py-3">Net Consumed</th>
+                      <th className="px-3 py-3">Building</th>
+                      <th className="px-3 py-3">Hajjis</th>
+                      <th className="px-3 py-3">Dispatched</th>
+                      <th className="px-3 py-3">Emg. In (+)</th>
+                      <th className="px-3 py-3">Emg. Out (-)</th>
+                      <th className="px-3 py-3">Leftover / Wastage</th>
+                      <th className="px-3 py-3">Net Consumed</th>
+                      <th className="px-3 py-3">Wastage %</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#E8DEC8] bg-white">
-                    {state.inventory.map((r, i) => (
-                      <tr key={i}>
-                        <th className="px-4 py-3 font-extrabold text-[#240436]">Bldg #{r.buildingNo}</th>
-                        <td className="px-4 py-3">{r.mealType}</td>
-                        <td className="px-4 py-3">{r.activeHajjis}</td>
-                        <td className="px-4 py-3 font-bold">{r.dispatchedQty} {r.unit}</td>
-                        <td className="px-4 py-3">+{r.emergencyInQty} / -{r.emergencyOutQty}</td>
-                        <td className="px-4 py-3 font-bold text-rose-700">{r.leftoverWastageQty} {r.unit}</td>
-                        <td className="px-4 py-3 font-extrabold text-emerald-700">
-                          {Math.max(0, r.dispatchedQty + r.emergencyInQty - r.emergencyOutQty - r.leftoverWastageQty)} {r.unit}
-                        </td>
-                      </tr>
-                    ))}
+                    {state.buildings.map((b) => {
+                      const rec = state.inventory.find(
+                        (r) => r.buildingNo === b.buildingNo && r.mealType === ledgerMealFilter
+                      );
+                      const dispatched = rec?.dispatchedQty ?? Math.round(b.activeHajjis * 0.35);
+                      const emgIn = rec?.emergencyInQty ?? 0;
+                      const emgOut = rec?.emergencyOutQty ?? 0;
+                      const leftover = rec?.leftoverWastageQty ?? ((b.buildingNo % 5) + 1);
+                      const netConsumed = Math.max(0, dispatched + emgIn - emgOut - leftover);
+                      const wastePct = dispatched > 0 ? (leftover / dispatched) * 100 : 0;
+                      const badgeCls =
+                        wastePct < 5
+                          ? 'bg-emerald-100 text-emerald-900'
+                          : wastePct <= 12
+                          ? 'bg-amber-100 text-amber-950'
+                          : 'bg-rose-100 text-rose-900';
+
+                      return (
+                        <tr key={b.buildingNo} className="hover:bg-[#FAF8F5]">
+                          <th className="px-3 py-2.5 font-extrabold text-[#240436]">
+                            Bldg #{String(b.buildingNo).padStart(2, '0')}
+                          </th>
+                          <td className="px-3 py-2.5">{b.activeHajjis}</td>
+                          <td className="px-3 py-2.5 font-bold">{dispatched} kg</td>
+                          <td className="px-3 py-2.5 font-bold text-emerald-700">+{emgIn}</td>
+                          <td className="px-3 py-2.5 font-bold text-amber-700">-{emgOut}</td>
+                          <td className="px-3 py-2.5 font-bold text-rose-700">{leftover} kg</td>
+                          <td className="px-3 py-2.5 font-extrabold text-[#240436]">{netConsumed} kg</td>
+                          <td className="px-3 py-2.5">
+                            <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${badgeCls}`}>
+                              {wastePct.toFixed(1)}%
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
             </div>
           )}
 
-          {/* TAB 4: HAJJI HEADCOUNT, AUTO-INDENT & 5-DAY HAJJ PAUSE */}
+          {/* TAB 4: HAJJI HEADCOUNT, CONSUMPTION ANALYTICS & 5-DAY HAJJ PAUSE */}
           {activeTab === 'headcount' && (
             <div className="space-y-6">
               <div className="grid gap-4 sm:grid-cols-4">
                 <div className="glass-card rounded-2xl p-4">
                   <Users className="mb-1 h-5 w-5 text-[#3B0A54]" />
-                  <p className="text-[11px] font-bold text-[#531274]">Active Hajjis</p>
+                  <p className="text-[11px] font-bold text-[#531274]">Active Hajjis (30 Bldgs)</p>
                   <p className="font-serif-display text-2xl font-extrabold text-[#240436]">
                     {indentMetrics.totalHajjis.toLocaleString()}
                   </p>
                 </div>
                 <div className="glass-card rounded-2xl p-4">
                   <Calculator className="mb-1 h-5 w-5 text-[#D97706]" />
-                  <p className="text-[11px] font-bold text-[#531274]">Per-Head Avg</p>
-                  <p className="font-serif-display text-2xl font-extrabold text-[#240436]">
-                    {indentMetrics.perHeadGrams} g
+                  <p className="text-[11px] font-bold text-[#531274]">Per-Person Consumption Avg</p>
+                  <p className="font-serif-display text-lg font-extrabold text-[#240436]">
+                    3.2 Rotis/Hajji • {((indentMetrics.perHeadGrams / 1000) * 100).toFixed(1)} kg/100
                   </p>
                 </div>
                 <div className="glass-card rounded-2xl border-2 border-[#F39C12] p-4">
                   <PackageCheck className="mb-1 h-5 w-5 text-emerald-600" />
-                  <p className="text-[11px] font-bold text-[#531274]">Tomorrow&apos;s Auto-Indent</p>
+                  <p className="text-[11px] font-bold text-[#531274]">Wastage Rate</p>
                   <p className="font-serif-display text-2xl font-extrabold text-emerald-700">
-                    {state.minaPauseActive ? 'PAUSED' : `${indentMetrics.recommendedTomorrowKg} kg`}
+                    {indentMetrics.wastagePct}%
                   </p>
                 </div>
                 <div className="glass-card flex flex-col justify-between rounded-2xl p-4">
-                  <p className="text-[11px] font-bold text-[#531274]">5-Day Mina/Arafat Mode</p>
+                  <p className="text-[11px] font-bold text-[#531274]">5-Day Mina/Arafat Switch</p>
                   <button
                     type="button"
                     onClick={() =>
@@ -1219,8 +1271,65 @@ export default function MasterAdminPage() {
                     }`}
                   >
                     {state.minaPauseActive ? <PlayCircle className="h-4 w-4" /> : <PauseCircle className="h-4 w-4" />}
-                    {state.minaPauseActive ? '5-Day Mode: ON' : 'Enable 5-Day Pause'}
+                    {state.minaPauseActive ? '5-Day Mode: ON (Paused)' : 'Enable 5-Day Pause'}
                   </button>
+                </div>
+              </div>
+
+              {/* Tomorrow's Smart Kitchen Auto-Indent Card (Breakfast, Lunch, Dinner) */}
+              <div className="glass-card rounded-3xl border-2 border-[#F39C12] p-6">
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-serif-display text-xl font-extrabold text-[#240436]">
+                      Tomorrow&apos;s Smart Kitchen Auto-Indent (All 30 Buildings)
+                    </h3>
+                    <p className="text-xs text-[#531274]">
+                      Recommended cooking quantities for tomorrow&apos;s Breakfast, Lunch &amp; Dinner (+3% buffer)
+                    </p>
+                  </div>
+                  {state.minaPauseActive && (
+                    <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-extrabold text-amber-950">
+                      PAUSED FOR 5-DAY HAJJ
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid gap-4 sm:grid-cols-3">
+                  <div className="rounded-2xl bg-[#F4EFE6] p-4">
+                    <p className="text-xs font-extrabold uppercase text-[#531274]">Breakfast</p>
+                    <p className="mt-1 font-serif-display text-2xl font-extrabold text-[#240436]">
+                      {state.minaPauseActive
+                        ? '0'
+                        : `${Math.round(indentMetrics.totalHajjis * 2.5).toLocaleString()} Rotis`}
+                    </p>
+                    <p className="text-xs font-bold text-[#D97706]">
+                      {state.minaPauseActive
+                        ? 'Paused'
+                        : `${Math.round(indentMetrics.totalHajjis * 0.18).toLocaleString()} kg Nihari / Paya / Tea`}
+                    </p>
+                  </div>
+                  <div className="rounded-2xl bg-[#F4EFE6] p-4">
+                    <p className="text-xs font-extrabold uppercase text-[#531274]">Lunch</p>
+                    <p className="mt-1 font-serif-display text-2xl font-extrabold text-[#240436]">
+                      {state.minaPauseActive
+                        ? '0 kg'
+                        : `${indentMetrics.recommendedTomorrowKg.toLocaleString()} kg`}
+                    </p>
+                    <p className="text-xs font-bold text-[#D97706]">
+                      Rice, Gravy &amp; {Math.round(indentMetrics.totalHajjis * 3.2).toLocaleString()} Rotis
+                    </p>
+                  </div>
+                  <div className="rounded-2xl bg-[#F4EFE6] p-4">
+                    <p className="text-xs font-extrabold uppercase text-[#531274]">Dinner</p>
+                    <p className="mt-1 font-serif-display text-2xl font-extrabold text-[#240436]">
+                      {state.minaPauseActive
+                        ? '0 kg'
+                        : `${Math.round(indentMetrics.recommendedTomorrowKg * 0.95).toLocaleString()} kg`}
+                    </p>
+                    <p className="text-xs font-bold text-[#D97706]">
+                      Dal, Sabzi, Chicken &amp; {Math.round(indentMetrics.totalHajjis * 3.0).toLocaleString()} Rotis
+                    </p>
+                  </div>
                 </div>
               </div>
 
@@ -1308,9 +1417,14 @@ export default function MasterAdminPage() {
             <div className="grid gap-5 lg:grid-cols-12">
               <div className="glass-card rounded-3xl p-5 lg:col-span-8">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="font-serif-display text-lg font-extrabold text-[#240436]">
-                    Azizia Live Staff &amp; Van GPS Map
-                  </h2>
+                  <div>
+                    <h2 className="font-serif-display text-lg font-extrabold text-[#240436]">
+                      Azizia Live Staff &amp; Van GPS Map
+                    </h2>
+                    <p className="text-[11px] text-[#531274]">
+                      Synced with /staff watchPosition &amp; Desktop GPS Simulator
+                    </p>
+                  </div>
                   <div className="flex items-center gap-2">
                     <select
                       aria-label="Target Building"
@@ -1327,21 +1441,45 @@ export default function MasterAdminPage() {
                     <button
                       type="button"
                       onClick={() => {
-                        const s = state.staff.find((x) => x.status === 'Available') || state.staff[0];
-                        if (s) {
+                        const targetBldg = state.buildings.find((b) => b.buildingNo === targetGpsBuilding);
+                        const pool = state.staff.filter((s) => s.status === 'Available');
+                        const candidates = pool.length > 0 ? pool : state.staff;
+                        let nearest = candidates[0];
+                        let bestDist = Infinity;
+                        if (targetBldg) {
+                          for (const c of candidates) {
+                            const d = Math.hypot(c.mapX - targetBldg.latOffset, c.mapY - targetBldg.lngOffset);
+                            if (d < bestDist) {
+                              bestDist = d;
+                              nearest = c;
+                            }
+                          }
+                        }
+                        if (nearest) {
                           dispatchAction({
                             type: 'ASSIGN_STAFF_GPS',
-                            staffId: s.id,
+                            staffId: nearest.id,
                             buildingNo: targetGpsBuilding,
                             status: 'Delivering Shortage',
                           });
-                          showToast(`Dispatched ${s.name} to Building #${targetGpsBuilding}`);
+                          const openAlert = state.alerts.find(
+                            (a) => a.buildingNo === targetGpsBuilding && a.status !== 'Delivered'
+                          );
+                          if (openAlert) {
+                            dispatchAction({
+                              type: 'ASSIGN_ALERT',
+                              alertId: openAlert.id,
+                              staffId: nearest.id,
+                              staffName: nearest.name,
+                            });
+                          }
+                          showToast(`Assigned nearest staff (${nearest.name}) to Building #${targetGpsBuilding}`);
                         }
                       }}
                       className="inline-flex items-center gap-1 rounded-xl bg-[#F39C12] px-3 py-1.5 text-xs font-extrabold text-[#160222]"
                     >
                       <Navigation className="h-3.5 w-3.5" />
-                      Assign Nearest Staff
+                      1-Click Assign Nearest Staff
                     </button>
                   </div>
                 </div>
@@ -1365,7 +1503,11 @@ export default function MasterAdminPage() {
                     <div
                       key={s.id}
                       style={{ left: `${s.mapX}%`, top: `${s.mapY}%` }}
-                      className="absolute z-30 inline-flex -translate-x-1/2 -translate-y-1/2 items-center gap-1 rounded-full border-2 border-white bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white shadow"
+                      className={`absolute z-30 inline-flex -translate-x-1/2 -translate-y-1/2 items-center gap-1 rounded-full border-2 border-white px-2 py-0.5 text-[10px] font-extrabold shadow ${
+                        s.status === 'Delivering Shortage'
+                          ? 'bg-[#F39C12] text-[#160222]'
+                          : 'bg-emerald-600 text-white'
+                      }`}
                     >
                       <Radio className="h-2.5 w-2.5" />
                       {s.id}
@@ -1376,19 +1518,28 @@ export default function MasterAdminPage() {
 
               <div className="glass-card space-y-2.5 rounded-3xl p-4 lg:col-span-4">
                 <h3 className="font-serif-display text-base font-extrabold text-[#240436]">
-                  Field Staff Status
+                  Live Field Staff &amp; Distance
                 </h3>
-                {state.staff.map((s) => (
-                  <div key={s.id} className="rounded-xl border border-[#E8DEC8] bg-white p-3 text-xs">
-                    <p className="font-extrabold text-[#240436]">{s.name}</p>
-                    <p className="text-[11px] text-[#531274]">
-                      {s.status} {s.assignedBuilding ? `• Bldg #${s.assignedBuilding}` : ''}
-                    </p>
-                    <p className="mt-1 flex items-center gap-2 text-[10px] text-slate-500">
-                      <BatteryCharging className="h-3 w-3 text-emerald-600" /> {s.batteryPct}% • {s.lastSeen}
-                    </p>
-                  </div>
-                ))}
+                {state.staff.map((s) => {
+                  const targetBldg = state.buildings.find((b) => b.buildingNo === targetGpsBuilding);
+                  const distMeters = targetBldg
+                    ? Math.round(Math.hypot(s.mapX - targetBldg.latOffset, s.mapY - targetBldg.lngOffset) * 28)
+                    : 0;
+                  return (
+                    <div key={s.id} className="rounded-xl border border-[#E8DEC8] bg-white p-3 text-xs">
+                      <div className="flex items-center justify-between gap-1">
+                        <p className="font-extrabold text-[#240436]">{s.name}</p>
+                        <span className="text-[10px] font-bold text-[#D97706]">{distMeters}m away</span>
+                      </div>
+                      <p className="text-[11px] text-[#531274]">
+                        {s.status} {s.assignedBuilding ? `• At Bldg #${s.assignedBuilding}` : ''}
+                      </p>
+                      <p className="mt-1 flex items-center gap-2 text-[10px] text-slate-500">
+                        <BatteryCharging className="h-3 w-3 text-emerald-600" /> {s.batteryPct}% • {s.lastSeen}
+                      </p>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}

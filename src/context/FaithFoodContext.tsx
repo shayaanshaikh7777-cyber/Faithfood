@@ -51,6 +51,13 @@ type ActionPayload =
       buildingNo: number;
       status: 'Available' | 'Delivering Shortage' | 'At Building';
     }
+  | {
+      type: 'UPDATE_STAFF_LOCATION';
+      staffId: string;
+      mapX: number;
+      mapY: number;
+      assignedBuilding?: number;
+    }
   | { type: 'TOGGLE_MINA_PAUSE'; active: boolean }
   | {
       type: 'UPDATE_COVER_PACKAGE';
