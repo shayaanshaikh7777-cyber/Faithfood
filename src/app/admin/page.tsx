@@ -182,7 +182,7 @@ function DeliveryCountdownTimer({
 
 export default function MasterAdminPage() {
   const { state, dispatchAction, isOnline, pendingOfflineCount } = useFaithFood();
-  const { cms: liveCms, menu: liveMenu, isSaving: isCmsSaving, saveCmsConfig } = useCmsConfig();
+  const { cms: liveCms, menu: liveMenu, isLoading: isCmsLoading, isSaving: isCmsSaving, saveCmsConfig } = useCmsConfig();
 
   // Auth State
   const [authenticated, setAuthenticated] = useState(false);
@@ -206,12 +206,33 @@ export default function MasterAdminPage() {
   };
 
   // Tab 1: CMS State
-  const [cmsDraft, setCmsDraft] = useState<CmsConfig>(liveCms);
-  const [menuDraft, setMenuDraft] = useState<WeeklyMenu>(liveMenu);
+  const [cmsDraft, setCmsDraftState] = useState<CmsConfig>(liveCms);
+  const [menuDraft, setMenuDraftState] = useState<WeeklyMenu>(liveMenu);
+  const [isCmsDirty, setIsCmsDirty] = useState(false);
   const [cmsError, setCmsError] = useState<string | null>(null);
   const [editDay, setEditDay] = useState<DayOfWeek>('Sunday');
   const [editMeal, setEditMeal] = useState<MealType>('Lunch');
   const [newDishName, setNewDishName] = useState('');
+
+  const setCmsDraft = (updater: CmsConfig | ((prev: CmsConfig) => CmsConfig)) => {
+    setIsCmsDirty(true);
+    setCmsDraftState(updater);
+  };
+
+  const setMenuDraft = (updater: WeeklyMenu | ((prev: WeeklyMenu) => WeeklyMenu)) => {
+    setIsCmsDirty(true);
+    setMenuDraftState(updater);
+  };
+
+  // Hydrate Admin CMS form inputs from saved Supabase / localStorage data when not dirty
+  useEffect(() => {
+    if (!isCmsDirty) {
+      Promise.resolve().then(() => {
+        setCmsDraftState(liveCms);
+        setMenuDraftState(liveMenu);
+      });
+    }
+  }, [liveCms, liveMenu, isCmsDirty]);
 
   // Tab 2: Emergency State
   const [sirenTesting, setSirenTesting] = useState(false);
@@ -334,13 +355,19 @@ export default function MasterAdminPage() {
       setCmsError(res.error || 'Failed to publish to Supabase.');
       return;
     }
+    setIsCmsDirty(false);
     showToast('Published Live to Website!');
   };
 
   const saveMenu = async (next: WeeklyMenu, msg?: string) => {
-    setMenuDraft(next);
+    setMenuDraftState(next);
     const res = await saveCmsConfig(cmsDraft, next);
-    if (res.ok && msg) showToast(msg);
+    if (res.ok) {
+      setIsCmsDirty(false);
+      if (msg) showToast(msg);
+    } else if (res.error) {
+      setCmsError(res.error);
+    }
   };
 
   const moveDish = async (index: number, dir: -1 | 1) => {
@@ -623,6 +650,12 @@ export default function MasterAdminPage() {
           {/* TAB 1: WEBSITE & MENU CMS */}
           {activeTab === 'cms' && (
             <div className="space-y-6">
+              {isCmsLoading && (
+                <div className="flex items-center gap-2 rounded-2xl border border-[#F39C12]/40 bg-white px-4 py-3 text-xs font-bold text-[#240436] shadow-sm">
+                  <Loader2 className="h-4 w-4 animate-spin text-[#D97706]" />
+                  Loading saved CMS settings...
+                </div>
+              )}
               {/* Brand & Logo Manager */}
               <div className="glass-card space-y-5 rounded-3xl p-6">
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -638,13 +671,20 @@ export default function MasterAdminPage() {
                     <button
                       type="button"
                       onClick={() => {
+                        if (
+                          typeof window !== 'undefined' &&
+                          !window.confirm('Reset all CMS content, logo, and 7-day menu back to factory defaults?')
+                        ) {
+                          return;
+                        }
+                        setIsCmsDirty(false);
                         dispatchAction({ type: 'RESET_DEMO' });
                         showToast('Restored default CMS & demo data.');
                       }}
                       className="inline-flex items-center gap-1 rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-bold text-[#240436]"
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
-                      Reset Defaults
+                      Reset to Factory Defaults
                     </button>
                     <button
                       type="button"

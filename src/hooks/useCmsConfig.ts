@@ -6,13 +6,14 @@ import { CmsConfigPayload, fetchCmsConfigRow, getSupabaseClient, upsertCmsConfig
 import { CmsConfig, WeeklyMenu } from '@/types/faithfood';
 import { useFaithFood } from '@/context/FaithFoodContext';
 
-const CMS_LOCAL_KEY = 'ffi_cms_config_v1';
+const CMS_LOCAL_KEY = 'faithFoodCmsV1';
 const CMS_CHANNEL = 'ffi_cms_realtime_v1';
 
 export function useCmsConfig() {
   const { state, dispatchAction } = useFaithFood();
   const [cms, setCms] = useState<CmsConfig>(state.cms || INITIAL_CMS);
   const [menu, setMenu] = useState<WeeklyMenu>(state.menu || INITIAL_MENU);
+  const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
 
   const persistMirror = useCallback((payload: CmsConfigPayload) => {
@@ -23,12 +24,14 @@ export function useCmsConfig() {
     }
   }, []);
 
-  // Load from localStorage mirror + fetch latest cms_config from Supabase (bypassing static cache)
   useEffect(() => {
+    let active = true;
+
+    // 1. Read localStorage mirror immediately
     Promise.resolve().then(() => {
       try {
         const cached = localStorage.getItem(CMS_LOCAL_KEY);
-        if (cached) {
+        if (cached && active) {
           const parsed = JSON.parse(cached) as Partial<CmsConfigPayload>;
           if (parsed.cms) setCms(parsed.cms);
           if (parsed.menu) setMenu(parsed.menu);
@@ -38,15 +41,20 @@ export function useCmsConfig() {
       }
     });
 
-    fetchCmsConfigRow().then((remote) => {
-      if (remote) {
-        setCms(remote.cms);
-        setMenu(remote.menu);
-        persistMirror(remote);
-      }
-    });
+    // 2. Fetch latest cms_config from Supabase (bypassing static cache)
+    fetchCmsConfigRow()
+      .then((remote) => {
+        if (remote && active) {
+          setCms(remote.cms);
+          setMenu(remote.menu);
+          persistMirror(remote);
+        }
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
 
-    // Cross-tab BroadcastChannel
+    // 3. Cross-tab BroadcastChannel
     let bc: BroadcastChannel | null = null;
     if (typeof BroadcastChannel !== 'undefined') {
       bc = new BroadcastChannel(CMS_CHANNEL);
@@ -60,7 +68,7 @@ export function useCmsConfig() {
       };
     }
 
-    // Supabase Realtime subscription on id=eq.cms_config
+    // 4. Supabase Realtime subscription on id=eq.cms_config
     const supabase = getSupabaseClient();
     const channel = supabase
       ? supabase
@@ -81,6 +89,7 @@ export function useCmsConfig() {
       : null;
 
     return () => {
+      active = false;
       bc?.close();
       if (supabase && channel) {
         supabase.removeChannel(channel);
@@ -97,9 +106,10 @@ export function useCmsConfig() {
         updatedAt: new Date().toISOString(),
       };
 
+      // Synchronous localStorage write first
+      persistMirror(payload);
       setCms(nextCms);
       setMenu(nextMenu);
-      persistMirror(payload);
 
       if (typeof BroadcastChannel !== 'undefined') {
         const bc = new BroadcastChannel(CMS_CHANNEL);
@@ -120,5 +130,5 @@ export function useCmsConfig() {
     [dispatchAction, persistMirror]
   );
 
-  return { cms, menu, isSaving, saveCmsConfig };
+  return { cms, menu, isLoading, isSaving, saveCmsConfig };
 }

@@ -79,11 +79,14 @@ export async function upsertCmsConfigRow(
     return { ok: true }; // Offline/local mode when Supabase env vars are not set
   }
   try {
-    const { error } = await client.from('faith_food_state').upsert({
-      id: 'cms_config',
-      state: { ...payload, updatedAt: new Date().toISOString() },
-      updated_at: new Date().toISOString(),
-    });
+    const { error } = await client.from('faith_food_state').upsert(
+      {
+        id: 'cms_config',
+        state: { ...payload, updatedAt: new Date().toISOString() },
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'id' }
+    );
     if (error) {
       return { ok: false, error: error.message };
     }
