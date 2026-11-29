@@ -64,6 +64,7 @@ type ActionPayload =
       lng?: number;
       assignedBuilding?: number;
     }
+  | { type: 'UPDATE_BUILDING_COORDS'; buildingNo: number; lat: number; lng: number }
   | { type: 'TOGGLE_MINA_PAUSE'; active: boolean }
   | {
       type: 'UPDATE_COVER_PACKAGE';

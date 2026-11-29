@@ -1,5 +1,5 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { CmsConfig, FaithFoodState, WeeklyMenu } from '@/types/faithfood';
+import { CmsConfig, FaithFoodState, StaffMember, WeeklyMenu } from '@/types/faithfood';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
@@ -93,5 +93,31 @@ export async function upsertCmsConfigRow(
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Supabase upsert failed' };
+  }
+}
+
+export async function upsertStaffLocationSupabase(member: StaffMember): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client) return;
+  try {
+    await client.from('staff_locations').upsert({
+      id: member.id,
+      name: member.name,
+      role: member.role,
+      phone: member.phone,
+      active: member.active,
+      assignment: member.assignment,
+      assigned_building: member.assignedBuilding ?? null,
+      status: member.status,
+      lat: member.lat,
+      lng: member.lng,
+      map_x: member.mapX,
+      map_y: member.mapY,
+      battery_pct: member.batteryPct,
+      last_seen: member.lastSeen,
+      updated_at: new Date().toISOString(),
+    });
+  } catch {
+    // ignore network errors
   }
 }

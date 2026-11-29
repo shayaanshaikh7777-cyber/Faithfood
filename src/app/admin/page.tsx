@@ -6,7 +6,6 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
-  BatteryCharging,
   Calculator,
   CheckCircle2,
   Clock,
@@ -21,7 +20,6 @@ import {
   MapPin,
   MessageCircle,
   Moon,
-  Navigation,
   Package,
   PackageCheck,
   PauseCircle,
@@ -30,7 +28,6 @@ import {
   PlayCircle,
   Plus,
   QrCode,
-  Radio,
   RotateCcw,
   Save,
   Search,
@@ -43,6 +40,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { AdminLiveGpsMap } from '@/components/AdminLiveGpsMap';
 import { SupervisorQrCards } from '@/components/SupervisorQrCards';
 import { useFaithFood } from '@/context/FaithFoodContext';
 import { useCmsConfig } from '@/hooks/useCmsConfig';
@@ -252,9 +250,6 @@ export default function MasterAdminPage() {
 
   // Tab 4: Cover ID Search
   const [coverSearch, setCoverSearch] = useState('');
-
-  // Tab 5: GPS State
-  const [targetGpsBuilding, setTargetGpsBuilding] = useState(7);
 
   // Staff & Roles Management State
   const [staffEditId, setStaffEditId] = useState<string | null>(null);
@@ -1798,137 +1793,8 @@ export default function MasterAdminPage() {
             </div>
           )}
 
-          {/* TAB 5: STAFF LIVE GPS TRACKING MAP */}
-          {activeTab === 'gps' && (
-            <div className="grid gap-5 lg:grid-cols-12">
-              <div className="glass-card rounded-3xl p-5 lg:col-span-8">
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="font-serif-display text-lg font-extrabold text-[#240436]">
-                      Azizia Live Staff &amp; Van GPS Map
-                    </h2>
-                    <p className="text-[11px] text-[#531274]">
-                      Synced with /staff watchPosition &amp; Desktop GPS Simulator
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <select
-                      aria-label="Target Building"
-                      value={targetGpsBuilding}
-                      onChange={(e) => setTargetGpsBuilding(Number(e.target.value))}
-                      className="rounded-xl border border-[#E8DEC8] bg-white px-2.5 py-1.5 text-xs font-bold"
-                    >
-                      {state.buildings.map((b) => (
-                        <option key={b.buildingNo} value={b.buildingNo}>
-                          Target: Bldg #{b.buildingNo}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const targetBldg = state.buildings.find((b) => b.buildingNo === targetGpsBuilding);
-                        const pool = state.staff.filter((s) => s.status === 'Available');
-                        const candidates = pool.length > 0 ? pool : state.staff;
-                        let nearest = candidates[0];
-                        let bestDist = Infinity;
-                        if (targetBldg) {
-                          for (const c of candidates) {
-                            const d = Math.hypot(c.mapX - targetBldg.latOffset, c.mapY - targetBldg.lngOffset);
-                            if (d < bestDist) {
-                              bestDist = d;
-                              nearest = c;
-                            }
-                          }
-                        }
-                        if (nearest) {
-                          dispatchAction({
-                            type: 'ASSIGN_STAFF_GPS',
-                            staffId: nearest.id,
-                            buildingNo: targetGpsBuilding,
-                            status: 'Delivering Shortage',
-                          });
-                          const openAlert = state.alerts.find(
-                            (a) => a.buildingNo === targetGpsBuilding && a.status !== 'Delivered'
-                          );
-                          if (openAlert) {
-                            dispatchAction({
-                              type: 'ASSIGN_ALERT',
-                              alertId: openAlert.id,
-                              staffId: nearest.id,
-                              staffName: nearest.name,
-                            });
-                          }
-                          showToast(`Assigned nearest staff (${nearest.name}) to Building #${targetGpsBuilding}`);
-                        }
-                      }}
-                      className="inline-flex items-center gap-1 rounded-xl bg-[#F39C12] px-3 py-1.5 text-xs font-extrabold text-[#160222]"
-                    >
-                      <Navigation className="h-3.5 w-3.5" />
-                      1-Click Assign Nearest Staff
-                    </button>
-                  </div>
-                </div>
-                <div className="relative h-[380px] w-full overflow-hidden rounded-2xl border border-[#E8DEC8] bg-[#FAF8F5]">
-                  {state.buildings.map((b) => (
-                    <button
-                      key={b.buildingNo}
-                      type="button"
-                      onClick={() => setTargetGpsBuilding(b.buildingNo)}
-                      style={{ left: `${b.latOffset}%`, top: `${b.lngOffset}%` }}
-                      className={`absolute -translate-x-1/2 -translate-y-1/2 rounded px-1.5 py-0.5 text-[10px] font-extrabold ${
-                        targetGpsBuilding === b.buildingNo
-                          ? 'z-20 bg-red-600 text-white'
-                          : 'bg-[#3B0A54]/80 text-white'
-                      }`}
-                    >
-                      B{b.buildingNo}
-                    </button>
-                  ))}
-                  {state.staff.map((s) => (
-                    <div
-                      key={s.id}
-                      style={{ left: `${s.mapX}%`, top: `${s.mapY}%` }}
-                      className={`absolute z-30 inline-flex -translate-x-1/2 -translate-y-1/2 items-center gap-1 rounded-full border-2 border-white px-2 py-0.5 text-[10px] font-extrabold shadow ${
-                        s.status === 'Delivering Shortage'
-                          ? 'bg-[#F39C12] text-[#160222]'
-                          : 'bg-emerald-600 text-white'
-                      }`}
-                    >
-                      <Radio className="h-2.5 w-2.5" />
-                      {s.id}
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="glass-card space-y-2.5 rounded-3xl p-4 lg:col-span-4">
-                <h3 className="font-serif-display text-base font-extrabold text-[#240436]">
-                  Live Field Staff &amp; Distance
-                </h3>
-                {state.staff.map((s) => {
-                  const targetBldg = state.buildings.find((b) => b.buildingNo === targetGpsBuilding);
-                  const distMeters = targetBldg
-                    ? Math.round(Math.hypot(s.mapX - targetBldg.latOffset, s.mapY - targetBldg.lngOffset) * 28)
-                    : 0;
-                  return (
-                    <div key={s.id} className="rounded-xl border border-[#E8DEC8] bg-white p-3 text-xs">
-                      <div className="flex items-center justify-between gap-1">
-                        <p className="font-extrabold text-[#240436]">{s.name}</p>
-                        <span className="text-[10px] font-bold text-[#D97706]">{distMeters}m away</span>
-                      </div>
-                      <p className="text-[11px] text-[#531274]">
-                        {s.status} {s.assignedBuilding ? `• At Bldg #${s.assignedBuilding}` : ''}
-                      </p>
-                      <p className="mt-1 flex items-center gap-2 text-[10px] text-slate-500">
-                        <BatteryCharging className="h-3 w-3 text-emerald-600" /> {s.batteryPct}% • {s.lastSeen}
-                      </p>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+          {/* TAB 5: STAFF LIVE GPS TRACKING MAP (GOOGLE MAPS) */}
+          {activeTab === 'gps' && <AdminLiveGpsMap onToast={showToast} />}
 
           {/* STAFF & ROLES MANAGEMENT TAB */}
           {activeTab === 'staff' && (

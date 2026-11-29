@@ -26,6 +26,7 @@ import {
 import { useFaithFood } from '@/context/FaithFoodContext';
 import { DAYS_OF_WEEK, getSaudiTimeInfo, haversineMeters, MEAL_TYPES } from '@/lib/seedData';
 import { emergencySiren } from '@/lib/audioSiren';
+import { upsertStaffLocationSupabase } from '@/lib/supabase';
 import { AlertUrgency, DayOfWeek, MealType, ShortageItemEntry, StaffMember } from '@/types/faithfood';
 
 const STAFF_SESSION_KEY = 'ffi_staff_session_id_v1';
@@ -52,8 +53,8 @@ export default function StaffFieldAppPage() {
   const [audioUnlocked, setAudioUnlocked] = useState(false);
   const [sirenTesting, setSirenTesting] = useState(false);
 
-  // GPS + Closing Stock
-  const [gpsSharing, setGpsSharing] = useState(false);
+  // GPS + Closing Stock (Live Duty & GPS Sharing ON by default)
+  const [gpsSharing, setGpsSharing] = useState(true);
   const [demoGpsSim, setDemoGpsSim] = useState(false);
   const [closingDispatched, setClosingDispatched] = useState<number>(65);
   const [closingLeftover, setClosingLeftover] = useState<number>(3);
@@ -81,41 +82,73 @@ export default function StaffFieldAppPage() {
 
   const myBuilding = loggedInStaff?.assignedBuilding || 4;
 
-  // Real browser navigator.geolocation.watchPosition
+  // Real browser navigator.geolocation.watchPosition throttled every ~12s
   useEffect(() => {
     if (!loggedInStaff || !gpsSharing || typeof navigator === 'undefined' || !('geolocation' in navigator))
       return;
+    let lastPush = 0;
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
-        const normX = Math.abs(Math.round((pos.coords.longitude * 1000) % 80)) + 10;
-        const normY = Math.abs(Math.round((pos.coords.latitude * 1000) % 80)) + 10;
+        const now = Date.now();
+        if (now - lastPush < 12000) return;
+        lastPush = now;
+        const lat = pos.coords.latitude;
+        const lng = pos.coords.longitude;
+        const normX = Math.abs(Math.round((lng * 1000) % 80)) + 10;
+        const normY = Math.abs(Math.round((lat * 1000) % 80)) + 10;
         dispatchAction({
           type: 'UPDATE_STAFF_LOCATION',
           staffId: loggedInStaff.id,
           mapX: normX,
           mapY: normY,
+          lat,
+          lng,
           assignedBuilding: myBuilding,
+        });
+        upsertStaffLocationSupabase({
+          ...loggedInStaff,
+          lat,
+          lng,
+          mapX: normX,
+          mapY: normY,
+          assignedBuilding: myBuilding,
+          lastSeen: 'Just now',
         });
       },
       () => {},
-      { enableHighAccuracy: true, maximumAge: 5000 }
+      { enableHighAccuracy: true, maximumAge: 10000 }
     );
     return () => navigator.geolocation.clearWatch(watchId);
   }, [gpsSharing, loggedInStaff, myBuilding, dispatchAction]);
 
-  // Desktop GPS Demo Simulator
+  // Simulate Movement in Azizia (Desktop Testing Toggle)
   useEffect(() => {
     if (!loggedInStaff || !demoGpsSim) return;
     const id = setInterval(() => {
       const b = state.buildings.find((x) => x.buildingNo === myBuilding);
+      const lat = (b?.lat || 21.4045) + (Math.random() * 0.0012 - 0.0006);
+      const lng = (b?.lng || 39.8732) + (Math.random() * 0.0012 - 0.0006);
+      const mapX = Math.round((b?.latOffset || 50) + (Math.random() * 8 - 4));
+      const mapY = Math.round((b?.lngOffset || 50) + (Math.random() * 8 - 4));
       dispatchAction({
         type: 'UPDATE_STAFF_LOCATION',
         staffId: loggedInStaff.id,
-        mapX: Math.round((b?.latOffset || 50) + (Math.random() * 8 - 4)),
-        mapY: Math.round((b?.lngOffset || 50) + (Math.random() * 8 - 4)),
+        mapX,
+        mapY,
+        lat,
+        lng,
         assignedBuilding: myBuilding,
       });
-    }, 3500);
+      upsertStaffLocationSupabase({
+        ...loggedInStaff,
+        lat,
+        lng,
+        mapX,
+        mapY,
+        assignedBuilding: myBuilding,
+        lastSeen: 'Simulated Azizia GPS',
+      });
+    }, 5000);
     return () => clearInterval(id);
   }, [demoGpsSim, loggedInStaff, myBuilding, state.buildings, dispatchAction]);
 
@@ -438,7 +471,7 @@ export default function StaffFieldAppPage() {
             }`}
           >
             <MapPin className="h-3.5 w-3.5" />
-            {gpsSharing ? 'Live GPS ON' : 'Share Live GPS'}
+            {gpsSharing ? 'Live Duty & GPS Sharing: ON' : 'Live Duty & GPS Sharing: OFF'}
           </button>
           <button
             type="button"
@@ -448,7 +481,7 @@ export default function StaffFieldAppPage() {
             }`}
           >
             <Navigation className="h-3.5 w-3.5" />
-            {demoGpsSim ? 'GPS Sim: ON' : 'GPS Demo Sim'}
+            {demoGpsSim ? 'Simulating Azizia Movement...' : 'Simulate Movement in Azizia'}
           </button>
         </div>
       </div>

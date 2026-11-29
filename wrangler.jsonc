@@ -14,6 +14,9 @@
       "service": "faithfood"
     }
   ],
+  "vars": {
+    "NEXT_PUBLIC_GOOGLE_MAPS_API_KEY": ""
+  },
   "observability": {
     "enabled": true
   }

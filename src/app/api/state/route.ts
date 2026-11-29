@@ -75,6 +75,7 @@ type ActionPayload =
       lng?: number;
       assignedBuilding?: number;
     }
+  | { type: 'UPDATE_BUILDING_COORDS'; buildingNo: number; lat: number; lng: number }
   | { type: 'TOGGLE_MINA_PAUSE'; active: boolean }
   | {
       type: 'UPDATE_COVER_PACKAGE';
@@ -299,6 +300,15 @@ function applyAction(state: FaithFoodState, action: ActionPayload): { state: Fai
           : s
       );
       return { state: { ...state, staff } };
+    }
+
+    case 'UPDATE_BUILDING_COORDS': {
+      const buildings = state.buildings.map((b) =>
+        b.buildingNo === action.buildingNo
+          ? { ...b, lat: action.lat, lng: action.lng }
+          : b
+      );
+      return { state: { ...state, buildings } };
     }
 
     case 'TOGGLE_MINA_PAUSE':
