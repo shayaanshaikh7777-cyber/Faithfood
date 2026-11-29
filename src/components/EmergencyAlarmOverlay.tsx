@@ -36,7 +36,7 @@ export function EmergencyAlarmOverlay() {
     if (typeof sessionStorage === 'undefined') return null;
     const savedId = sessionStorage.getItem(STAFF_SESSION_KEY);
     return savedId ? state.staff.find((s) => s.id === savedId && s.active) || null : null;
-  }, [state.staff, nowMs]);
+  }, [state.staff]);
 
   const isStaffScreen = pathname?.startsWith('/staff');
   const isAdminScreen = pathname?.startsWith('/admin') || pathname?.startsWith('/operations');

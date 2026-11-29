@@ -1624,6 +1624,8 @@ export default function MasterAdminPage() {
                     assignment: stAssignment,
                     assignedBuilding: stAssignment === 'Building' ? stBuilding : undefined,
                     status: stAssignment === 'Building' ? 'At Building' : 'Available',
+                    lat: stAssignment === 'Building' && bldgObj ? bldgObj.lat : 21.4045,
+                    lng: stAssignment === 'Building' && bldgObj ? bldgObj.lng : 39.8770,
                     mapX: stAssignment === 'Building' && bldgObj ? bldgObj.latOffset : 50,
                     mapY: stAssignment === 'Building' && bldgObj ? bldgObj.lngOffset : 50,
                     batteryPct: 95,
