@@ -146,8 +146,12 @@ export interface EmergencyAlert {
   triggeredAt: string;
   claimedByBuilding?: number;
   claimedByStaff?: string;
+  claimedByPhone?: string;
+  claimedByRole?: string;
   claimedQty?: number;
   etaMinutes?: number;
+  claimedAt?: string;
+  deliveredAt?: string;
   assignedStaffId?: string;
   assignedStaffName?: string;
   notes?: string;

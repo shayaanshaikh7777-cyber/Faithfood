@@ -137,6 +137,8 @@ export function EmergencyAlarmOverlay() {
       alertId: topAlert.id,
       claimedByBuilding: myBldg,
       claimedByStaff: myName,
+      claimedByPhone: currentStaff?.phone,
+      claimedByRole: currentStaff?.role,
       claimedQty: Math.min(effectiveClaimQty, topAlert.remainingQty),
       etaMinutes,
     });

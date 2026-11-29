@@ -339,9 +339,25 @@ export default function StaffFieldAppPage() {
           </p>
           <p className="mt-1 text-xs font-semibold">
             Live Status: <strong>{myAlt.status.toUpperCase()}</strong>
-            {myAlt.claimedByStaff ? ` — Claimed by ${myAlt.claimedByStaff} (ETA ${myAlt.etaMinutes}m)` : ''}
             {myAlt.assignedStaffName ? ` — Assigned to ${myAlt.assignedStaffName}` : ''}
           </p>
+          {myAlt.claimedByStaff && (
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white p-2.5 text-xs font-bold text-[#240436]">
+              <span>
+                Supplied by: {myAlt.claimedByStaff} (
+                {myAlt.claimedByRole ? `${myAlt.claimedByRole} • ` : ''}Building #{myAlt.claimedByBuilding}
+                {myAlt.claimedByPhone ? ` • ${myAlt.claimedByPhone}` : ''}) • ETA {myAlt.etaMinutes}m
+              </span>
+              {myAlt.claimedByPhone && (
+                <a
+                  href={`tel:${myAlt.claimedByPhone}`}
+                  className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-extrabold text-white"
+                >
+                  Call Supplier
+                </a>
+              )}
+            </div>
+          )}
         </div>
       ))}
 
@@ -684,6 +700,8 @@ export default function StaffFieldAppPage() {
                           alertId: alert.id,
                           claimedByBuilding: myBuilding,
                           claimedByStaff: loggedInStaff.name,
+                          claimedByPhone: loggedInStaff.phone,
+                          claimedByRole: loggedInStaff.role,
                           claimedQty: Math.min(cQty, alert.remainingQty),
                           etaMinutes: cEta,
                         });

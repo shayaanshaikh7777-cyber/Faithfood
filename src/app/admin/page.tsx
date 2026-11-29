@@ -24,6 +24,7 @@ import {
   Package,
   PackageCheck,
   PauseCircle,
+  Phone,
   Pin,
   PlayCircle,
   Plus,
@@ -69,8 +70,45 @@ type AdminTab = 'cms' | 'emergency' | 'inventory' | 'headcount' | 'gps' | 'staff
 
 const ADMIN_PIN = process.env.NEXT_PUBLIC_ADMIN_PIN || '7860';
 const SESSION_KEY = 'ffi_admin_authenticated_v1';
+const TAB_STORAGE_KEY = 'ffi_admin_active_tab_v1';
 
-function EscalationTimer({ triggeredAt, status }: { triggeredAt: string; status: AlertStatus }) {
+const TAB_QUERY_MAP: Record<AdminTab, string> = {
+  emergency: 'alarms',
+  cms: 'cms',
+  inventory: 'inventory',
+  headcount: 'headcount',
+  gps: 'gps',
+  staff: 'staff',
+  reviews: 'reviews',
+};
+
+function parseTabFromQueryOrStorage(): AdminTab {
+  if (typeof window === 'undefined') return 'emergency';
+  const param = new URLSearchParams(window.location.search).get('tab');
+  const entries = Object.entries(TAB_QUERY_MAP) as [AdminTab, string][];
+  const fromParam = entries.find(([, q]) => q === param || (param === 'emergency' && q === 'alarms'));
+  if (fromParam) return fromParam[0];
+
+  if (typeof sessionStorage !== 'undefined') {
+    const saved = sessionStorage.getItem(TAB_STORAGE_KEY) as AdminTab | null;
+    if (saved && saved in TAB_QUERY_MAP) return saved;
+  }
+  return 'emergency';
+}
+
+function DeliveryCountdownTimer({
+  claimedAt,
+  etaMinutes,
+  triggeredAt,
+  deliveredAt,
+  status,
+}: {
+  claimedAt?: string;
+  etaMinutes?: number;
+  triggeredAt: string;
+  deliveredAt?: string;
+  status: AlertStatus;
+}) {
   const [nowMs, setNowMs] = useState<number>(0);
 
   useEffect(() => {
@@ -79,29 +117,63 @@ function EscalationTimer({ triggeredAt, status }: { triggeredAt: string; status:
     return () => clearInterval(id);
   }, []);
 
-  if (status !== 'Unclaimed') {
-    return <span className="text-[11px] font-bold text-emerald-700">Claimed / Resolved</span>;
-  }
-  if (nowMs === 0) return <span className="text-[11px] text-slate-500">02:00</span>;
-
-  const elapsedSec = Math.max(0, Math.floor((nowMs - new Date(triggeredAt).getTime()) / 1000));
-  const remainingSec = 120 - elapsedSec;
-
-  if (remainingSec <= 0) {
+  if (status === 'Delivered') {
+    const endMs = deliveredAt ? new Date(deliveredAt).getTime() : nowMs;
+    const totalMins = Math.max(
+      1,
+      Math.round((endMs - new Date(triggeredAt).getTime()) / 60000)
+    );
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-red-700 px-2.5 py-0.5 text-[10px] font-extrabold text-white animate-pulse">
-        <Clock className="h-3 w-3" />
-        ESCALATED (+{Math.abs(remainingSec)}s)
+      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-900">
+        ✓ Delivered in {totalMins} mins
       </span>
     );
   }
 
-  const mm = String(Math.floor(remainingSec / 60)).padStart(2, '0');
-  const ss = String(remainingSec % 60).padStart(2, '0');
+  if (nowMs === 0) return <span className="text-[11px] text-slate-500">...</span>;
+
+  if (status === 'Unclaimed') {
+    const elapsedSec = Math.max(0, Math.floor((nowMs - new Date(triggeredAt).getTime()) / 1000));
+    const remainingSec = 120 - elapsedSec;
+    if (remainingSec <= 0) {
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-red-700 px-2.5 py-0.5 text-[10px] font-extrabold text-white animate-pulse">
+          <Clock className="h-3 w-3" />
+          ESCALATED (+{Math.abs(remainingSec)}s)
+        </span>
+      );
+    }
+    const mm = String(Math.floor(remainingSec / 60)).padStart(2, '0');
+    const ss = String(remainingSec % 60).padStart(2, '0');
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-950">
+        <Clock className="h-3 w-3" />
+        Escalates in {mm}:{ss}
+      </span>
+    );
+  }
+
+  // Claimed / Assigned / In Transit live delivery countdown
+  const startMs = claimedAt ? new Date(claimedAt).getTime() : new Date(triggeredAt).getTime();
+  const targetMs = startMs + (etaMinutes || 5) * 60 * 1000;
+  const diffSec = Math.floor((targetMs - nowMs) / 1000);
+
+  if (diffSec >= 0) {
+    const mm = String(Math.floor(diffSec / 60)).padStart(2, '0');
+    const ss = String(diffSec % 60).padStart(2, '0');
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-950">
+        ⏱ Arriving in {mm}m {ss}s
+      </span>
+    );
+  }
+
+  const overdueSec = Math.abs(diffSec);
+  const omm = String(Math.floor(overdueSec / 60)).padStart(2, '0');
+  const oss = String(overdueSec % 60).padStart(2, '0');
   return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-950">
-      <Clock className="h-3 w-3" />
-      Escalates in {mm}:{ss}
+    <span className="inline-flex items-center gap-1 rounded-full bg-red-700 px-2.5 py-0.5 text-[10px] font-extrabold text-white animate-pulse">
+      ⚠️ Delayed by {omm}m {oss}s
     </span>
   );
 }
@@ -114,8 +186,21 @@ export default function MasterAdminPage() {
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<AdminTab>('cms');
+  const [activeTab, setActiveTabState] = useState<AdminTab>('emergency');
+  const [alertStatusFilter, setAlertStatusFilter] = useState<'ALL' | 'UNCLAIMED' | 'CLAIMED' | 'DELIVERED'>('ALL');
   const [toast, setToast] = useState<string | null>(null);
+
+  const setActiveTab = (tab: AdminTab) => {
+    setActiveTabState(tab);
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(TAB_STORAGE_KEY, tab);
+    }
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.set('tab', TAB_QUERY_MAP[tab]);
+      window.history.replaceState({}, '', url.toString());
+    }
+  };
 
   // Tab 1: CMS State
   const [cmsDraft, setCmsDraft] = useState<CmsConfig>(state.cms);
@@ -167,6 +252,7 @@ export default function MasterAdminPage() {
       if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(SESSION_KEY) === 'true') {
         setAuthenticated(true);
       }
+      setActiveTabState(parseTabFromQueryOrStorage());
       setInvMeal(getCurrentMealType());
     });
   }, []);
@@ -354,13 +440,13 @@ export default function MasterAdminPage() {
   }
 
   const tabs: { id: AdminTab; label: string; icon: React.ReactNode; badge?: number }[] = [
-    { id: 'cms', label: 'Website & Menu CMS', icon: <Settings className="h-4 w-4" /> },
     {
       id: 'emergency',
-      label: 'Emergency & Alarm',
+      label: 'Emergency Alarms & Dispatch',
       icon: <AlertTriangle className="h-4 w-4" />,
-      badge: state.alerts.filter((a) => a.status !== 'Delivered').length,
+      badge: state.alerts.filter((a) => a.status === 'Unclaimed').length,
     },
+    { id: 'cms', label: 'Website & Menu CMS', icon: <Settings className="h-4 w-4" /> },
     { id: 'inventory', label: 'Inventory & Wastage', icon: <FileSpreadsheet className="h-4 w-4" /> },
     { id: 'headcount', label: 'Headcount & 5-Day Mode', icon: <Users className="h-4 w-4" /> },
     { id: 'gps', label: 'Live GPS Map', icon: <MapPin className="h-4 w-4" /> },
@@ -1025,38 +1111,155 @@ export default function MasterAdminPage() {
                 </div>
               </form>
 
-              {/* Alerts List with Admin Override */}
-              <div className="space-y-3">
-                {state.alerts.map((alert) => (
-                  <div
-                    key={alert.id}
-                    className={`glass-card rounded-2xl border-l-4 p-4 ${
-                      alert.status === 'Unclaimed' ? 'border-l-red-600 bg-red-50/40' : 'border-l-emerald-600'
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="rounded-lg bg-[#240436] px-2.5 py-1 text-xs font-extrabold text-[#FBBF24]">
-                          Building #{String(alert.buildingNo).padStart(2, '0')}
-                        </span>
-                        <span className="rounded-full bg-[#F4EFE6] px-2.5 py-0.5 text-[10px] font-extrabold text-[#240436]">
-                          {alert.status === 'Claimed' && alert.claimedByBuilding
-                            ? `CLAIMED BY BLDG #${alert.claimedByBuilding}`
-                            : alert.status.toUpperCase()}
-                        </span>
-                        <span className="text-sm font-extrabold text-[#160222]">
-                          {alert.shortageQty} {alert.unit} — {alert.itemName}
-                        </span>
-                      </div>
-                      <EscalationTimer triggeredAt={alert.triggeredAt} status={alert.status} />
+              {/* Live Request Counters & Status Filters */}
+              {(() => {
+                const totalCount = state.alerts.length;
+                const unclaimedCount = state.alerts.filter((a) => a.status === 'Unclaimed').length;
+                const claimedCount = state.alerts.filter(
+                  (a) => a.status === 'Claimed' || a.status === 'Assigned' || a.status === 'In Transit'
+                ).length;
+                const deliveredCount = state.alerts.filter((a) => a.status === 'Delivered').length;
+
+                const sortedAlerts = [...state.alerts]
+                  .sort((a, b) => new Date(b.triggeredAt).getTime() - new Date(a.triggeredAt).getTime())
+                  .filter((a) => {
+                    if (alertStatusFilter === 'UNCLAIMED') return a.status === 'Unclaimed';
+                    if (alertStatusFilter === 'CLAIMED')
+                      return a.status === 'Claimed' || a.status === 'Assigned' || a.status === 'In Transit';
+                    if (alertStatusFilter === 'DELIVERED') return a.status === 'Delivered';
+                    return true;
+                  });
+
+                return (
+                  <>
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                      <button
+                        type="button"
+                        onClick={() => setAlertStatusFilter('ALL')}
+                        className={`glass-card rounded-2xl p-3.5 text-left transition ${
+                          alertStatusFilter === 'ALL' ? 'ring-2 ring-[#240436]' : ''
+                        }`}
+                      >
+                        <p className="text-[11px] font-bold text-[#531274]">Total Requests Today</p>
+                        <p className="font-serif-display text-2xl font-extrabold text-[#240436]">
+                          {totalCount}
+                        </p>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAlertStatusFilter('UNCLAIMED')}
+                        className={`rounded-2xl border border-red-300 bg-red-50 p-3.5 text-left transition ${
+                          alertStatusFilter === 'UNCLAIMED' ? 'ring-2 ring-red-600' : ''
+                        }`}
+                      >
+                        <p className="text-[11px] font-bold text-red-700">Unclaimed / Ringing</p>
+                        <p className="font-serif-display text-2xl font-extrabold text-red-700">
+                          {unclaimedCount}
+                        </p>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAlertStatusFilter('CLAIMED')}
+                        className={`rounded-2xl border border-amber-300 bg-amber-50 p-3.5 text-left transition ${
+                          alertStatusFilter === 'CLAIMED' ? 'ring-2 ring-[#F39C12]' : ''
+                        }`}
+                      >
+                        <p className="text-[11px] font-bold text-amber-900">Claimed / On The Way</p>
+                        <p className="font-serif-display text-2xl font-extrabold text-amber-900">
+                          {claimedCount}
+                        </p>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAlertStatusFilter('DELIVERED')}
+                        className={`rounded-2xl border border-emerald-300 bg-emerald-50 p-3.5 text-left transition ${
+                          alertStatusFilter === 'DELIVERED' ? 'ring-2 ring-emerald-600' : ''
+                        }`}
+                      >
+                        <p className="text-[11px] font-bold text-emerald-800">Delivered / Resolved</p>
+                        <p className="font-serif-display text-2xl font-extrabold text-emerald-800">
+                          {deliveredCount}
+                        </p>
+                      </button>
                     </div>
 
-                    {(alert.claimedByStaff || alert.assignedStaffName) && (
-                      <p className="mt-1.5 text-xs font-bold text-emerald-800">
-                        {alert.claimedByStaff ? `Supplied by ${alert.claimedByStaff} (ETA ${alert.etaMinutes}m)` : ''}{' '}
-                        {alert.assignedStaffName ? `• Assigned Rider/Van: ${alert.assignedStaffName}` : ''}
-                      </p>
-                    )}
+                    {/* Alerts List with Supplier Details, Live Countdown & Admin Override */}
+                    <div className="space-y-3">
+                      {sortedAlerts.map((alert) => (
+                        <div
+                          key={alert.id}
+                          className={`glass-card rounded-2xl border-l-4 p-4 ${
+                            alert.status === 'Unclaimed'
+                              ? 'border-l-red-600 bg-red-50/40'
+                              : alert.status === 'Delivered'
+                              ? 'border-l-emerald-600'
+                              : 'border-l-[#F39C12]'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="rounded-lg bg-[#240436] px-2.5 py-1 text-xs font-extrabold text-[#FBBF24]">
+                                Building #{String(alert.buildingNo).padStart(2, '0')}
+                              </span>
+                              <span className="inline-flex items-center gap-1 rounded-full bg-[#F4EFE6] px-2 py-0.5 text-[10px] font-extrabold text-[#240436]">
+                                <Lock className="h-2.5 w-2.5" />
+                                LOCKED
+                              </span>
+                              <span
+                                className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${
+                                  alert.status === 'Unclaimed'
+                                    ? 'bg-red-600 text-white'
+                                    : alert.status === 'Delivered'
+                                    ? 'bg-emerald-100 text-emerald-900'
+                                    : 'bg-amber-200 text-amber-950'
+                                }`}
+                              >
+                                {alert.status === 'Claimed' && alert.claimedByBuilding
+                                  ? `CLAIMED BY BLDG #${alert.claimedByBuilding}`
+                                  : alert.status.toUpperCase()}
+                              </span>
+                            </div>
+                            <DeliveryCountdownTimer
+                              claimedAt={alert.claimedAt}
+                              etaMinutes={alert.etaMinutes}
+                              triggeredAt={alert.triggeredAt}
+                              deliveredAt={alert.deliveredAt}
+                              status={alert.status}
+                            />
+                          </div>
+
+                          <p className="mt-2 rounded-xl bg-[#240436] px-3 py-2 text-sm font-extrabold text-[#FBBF24]">
+                            NEEDED: {alert.itemName} • Building {alert.buildingNo} (
+                            {alert.dayOfWeek || 'Today'} {alert.mealType})
+                          </p>
+
+                          {/* Supplier Details ("KAUN DE RAHA HAI") + 1-Tap Call */}
+                          {alert.claimedByStaff && (
+                            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-950">
+                              <span>
+                                Supplied by: <strong>{alert.claimedByStaff}</strong> (
+                                {alert.claimedByRole ? `${alert.claimedByRole} • ` : ''}Building #
+                                {alert.claimedByBuilding}
+                                {alert.claimedByPhone ? ` • ${alert.claimedByPhone}` : ''}) • ETA{' '}
+                                {alert.etaMinutes} mins
+                              </span>
+                              {alert.claimedByPhone && (
+                                <a
+                                  href={`tel:${alert.claimedByPhone}`}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-extrabold text-white"
+                                >
+                                  <Phone className="h-3 w-3" />
+                                  Call Supplier
+                                </a>
+                              )}
+                            </div>
+                          )}
+
+                          {alert.assignedStaffName && (
+                            <p className="mt-1.5 text-xs font-bold text-[#3B0A54]">
+                              Admin Appointed: {alert.assignedStaffName}
+                            </p>
+                          )}
 
                     <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[#E8DEC8] pt-3">
                       <select
@@ -1133,9 +1336,12 @@ export default function MasterAdminPage() {
                         )}
                       </div>
                     </div>
-                  </div>
-                ))}
-              </div>
+                    </div>
+                  ))}
+                </div>
+              </>
+                );
+              })()}
             </div>
           )}
 

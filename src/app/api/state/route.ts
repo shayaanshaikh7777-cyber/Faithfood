@@ -35,6 +35,8 @@ type ActionPayload =
       alertId: string;
       claimedByBuilding: number;
       claimedByStaff: string;
+      claimedByPhone?: string;
+      claimedByRole?: string;
       claimedQty: number;
       etaMinutes: number;
     }
@@ -98,6 +100,18 @@ function applyAction(state: FaithFoodState, action: ActionPayload): { state: Fai
 
     case 'CLAIM_ALERT': {
       const targetAlert = state.alerts.find((a) => a.id === action.alertId);
+      if (!targetAlert) {
+        return { state, error: 'Alert not found.' };
+      }
+      // Optimistic lock: prevent race condition where two staff claim the same alert
+      if (targetAlert.status !== 'Unclaimed') {
+        return {
+          state,
+          error: `Already claimed by ${targetAlert.claimedByStaff || 'another staff member'}!`,
+        };
+      }
+
+      const claimedAt = new Date().toISOString();
       const alerts = state.alerts.map((a) => {
         if (a.id !== action.alertId) return a;
         const remaining = Math.max(0, a.remainingQty - action.claimedQty);
@@ -105,9 +119,12 @@ function applyAction(state: FaithFoodState, action: ActionPayload): { state: Fai
           ...a,
           claimedByBuilding: action.claimedByBuilding,
           claimedByStaff: action.claimedByStaff,
+          claimedByPhone: action.claimedByPhone,
+          claimedByRole: action.claimedByRole,
           claimedQty: (a.claimedQty || 0) + action.claimedQty,
           remainingQty: remaining,
           etaMinutes: action.etaMinutes,
+          claimedAt,
           status: 'Claimed' as AlertStatus,
         };
       });
@@ -171,8 +188,11 @@ function applyAction(state: FaithFoodState, action: ActionPayload): { state: Fai
     }
 
     case 'UPDATE_ALERT_STATUS': {
+      const deliveredAt = action.status === 'Delivered' ? new Date().toISOString() : undefined;
       const alerts = state.alerts.map((a) =>
-        a.id === action.alertId ? { ...a, status: action.status } : a
+        a.id === action.alertId
+          ? { ...a, status: action.status, deliveredAt: deliveredAt ?? a.deliveredAt }
+          : a
       );
       return { state: { ...state, alerts } };
     }

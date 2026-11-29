@@ -29,6 +29,8 @@ type ActionPayload =
       alertId: string;
       claimedByBuilding: number;
       claimedByStaff: string;
+      claimedByPhone?: string;
+      claimedByRole?: string;
       claimedQty: number;
       etaMinutes: number;
     }
@@ -198,7 +200,7 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
       }
     }, 5000);
 
-    // Optional Supabase Realtime Subscription
+    // Optional Supabase Realtime Subscription (faith_food_state + emergency_alerts)
     const supabase = getSupabaseClient();
     const realtimeChannel = supabase
       ? supabase
@@ -212,6 +214,13 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
                 setState(nextState);
                 persistLocal(nextState);
               }
+            }
+          )
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'emergency_alerts' },
+            () => {
+              refreshState();
             }
           )
           .subscribe()
