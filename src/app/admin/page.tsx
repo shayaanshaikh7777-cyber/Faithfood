@@ -66,7 +66,7 @@ import {
   WeeklyMenu,
 } from '@/types/faithfood';
 
-type AdminTab = 'cms' | 'emergency' | 'inventory' | 'headcount' | 'gps' | 'staff' | 'reviews';
+type AdminTab = 'cms' | 'emergency' | 'inventory' | 'analytics' | 'gps' | 'staff' | 'reviews';
 
 const ADMIN_PIN = process.env.NEXT_PUBLIC_ADMIN_PIN || '7860';
 const SESSION_KEY = 'ffi_admin_authenticated_v1';
@@ -76,7 +76,7 @@ const TAB_QUERY_MAP: Record<AdminTab, string> = {
   emergency: 'alarms',
   cms: 'cms',
   inventory: 'inventory',
-  headcount: 'headcount',
+  analytics: 'analytics',
   gps: 'gps',
   staff: 'staff',
   reviews: 'reviews',
@@ -514,7 +514,7 @@ export default function MasterAdminPage() {
     },
     { id: 'cms', label: 'Website & Menu CMS', icon: <Settings className="h-4 w-4" /> },
     { id: 'inventory', label: 'Inventory & Wastage', icon: <FileSpreadsheet className="h-4 w-4" /> },
-    { id: 'headcount', label: 'Headcount & 5-Day Mode', icon: <Users className="h-4 w-4" /> },
+    { id: 'analytics', label: 'Headcount & Analytics', icon: <Users className="h-4 w-4" /> },
     { id: 'gps', label: 'Live GPS Map', icon: <MapPin className="h-4 w-4" /> },
     { id: 'staff', label: 'Staff & Roles', icon: <UserCog className="h-4 w-4" /> },
     { id: 'reviews', label: 'Reviews, QR & WhatsApp', icon: <QrCode className="h-4 w-4" /> },
@@ -1628,7 +1628,7 @@ export default function MasterAdminPage() {
           )}
 
           {/* TAB 4: HAJJI HEADCOUNT, CONSUMPTION ANALYTICS & 5-DAY HAJJ PAUSE */}
-          {activeTab === 'headcount' && (
+          {activeTab === 'analytics' && (
             <div className="space-y-6">
               <div className="grid gap-4 sm:grid-cols-4">
                 <div className="glass-card rounded-2xl p-4">
