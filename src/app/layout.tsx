@@ -4,6 +4,7 @@ import {
   Inter,
   Noto_Nastaliq_Urdu,
   Noto_Sans_Devanagari,
+  Playfair_Display,
   Plus_Jakarta_Sans,
 } from 'next/font/google';
 import './globals.css';
@@ -16,6 +17,12 @@ const jakarta = Plus_Jakarta_Sans({
   subsets: ['latin'],
   variable: '--font-jakarta',
   weight: ['500', '600', '700', '800'],
+});
+
+const playfair = Playfair_Display({
+  subsets: ['latin'],
+  variable: '--font-playfair',
+  weight: ['600', '700', '800'],
 });
 
 const inter = Inter({
@@ -62,9 +69,9 @@ export default function RootLayout({ children }: LayoutProps<'/'>) {
   return (
     <html
       lang="en"
-      className={`${jakarta.variable} ${inter.variable} ${notoUrdu.variable} ${notoDevanagari.variable} ${cairo.variable} h-full antialiased`}
+      className={`${jakarta.variable} ${playfair.variable} ${inter.variable} ${notoUrdu.variable} ${notoDevanagari.variable} ${cairo.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col bg-[#FAFAFC] text-[#170D20]">
+      <body className="min-h-full flex flex-col bg-[#FAF8F5] text-[#160222]">
         <FaithFoodProvider>
           <ServiceWorkerRegistrar />
           <Navbar />

@@ -40,43 +40,43 @@ export const QUICK_SHORTAGE_ITEMS = [
 export const INITIAL_CMS: CmsConfig = {
   brandName: 'Faith Food Industries',
   logoUrl: '',
-  logoText: 'FFI',
+  logoText: 'FF',
   logoShape: 'rounded',
   logoSize: 44,
   primaryColor: '#3B0A54',
-  accentColor: '#F59E0B',
-  heroHeadline: 'Royal Indian Hospitality for the Guests of Allah',
+  accentColor: '#F39C12',
+  heroHeadline: 'The Taste of India on the Land of Saudi Arabia',
   heroSubheadline:
     'Freshly prepared, hygienic Indian meals delivered daily across 30 Azizia buildings in Makkah & Madinah.',
   heroTagline:
-    'The Taste of India on the Land of Saudi Arabia — Especially for Hujjaj-e-Kiram of Hajj Committee of India',
+    'Especially for Hujjaj-e-Kiram of Hajj Committee of India • 2026',
   secondaryTagline:
-    'Get served as an Emperor with us. Promise to deliver freshness especially for the guest of Allah Subhanahu wa ta\'ala.',
+    "Get served as an Emperor with us. Promise to deliver freshness especially for the guest of Allah Subhanahu wa ta'ala.",
   announcementTicker:
-    'HAJJ 2026 LIVE OPERATIONS • 30 AZIZIA BUILDINGS ACTIVE • 4-COMPARTMENT THERMOS TIFFIN & WATER FLASK PROVIDED TO EVERY PILGRIM • 24/7 EMERGENCY FOOD DISPATCH READY',
-  heroBadgeText: 'Hajj 2026 Live Operations • Makkah & Madinah',
+    '30 Azizia Buildings Active • 5-Day Mina/Muzdalifah/Arafat Auto-Pause • 4-Container Thermos Tiffin & Water Flask for Every Pilgrim',
+  heroBadgeText: 'Especially for Hujjaj-e-Kiram of Hajj Committee of India • 2026',
   heroPromoImageUrl: '',
   minaPauseNotice:
-    '5-Day Hajj Operational Pause Rule: Azizia building meal service pauses during the 5 days of Mina, Muzdalifah & Arafat as per Hajj Committee of India & Saudi MoHU protocols, resuming immediately upon return to Azizia.',
-  credentialRef: 'Maharashtra State Haj Committee Forwarding Ref: MSHC/B-356',
-  tiffinFeatureText: '4-Compartment Thermos Tiffin & Insulated Water Flask included for every pilgrim',
+    'Mina, Muzdalifah & Arafat 5-Day Exclusion Notice: Regular Azizia building meal dispatches pause automatically during the 5 days of Mina, Muzdalifah & Arafat and resume immediately upon return.',
+  credentialRef: 'Maharashtra State Haj Committee Forwarded (Ref: MSHC/B-356)',
+  tiffinFeatureText: '4-Container Thermos Tiffin & Insulated Water Flask included for every pilgrim',
   email: 'faithfoodindustries@gmail.com',
   website: 'www.faithfood.com',
-  phones: ['+91 8793939393', '+966 0582995252 (KSA)'],
+  phones: ['+91 8793939393', '0582995252'],
   offices: [
     {
       id: 'india-office',
       label: 'India Head Office',
       country: 'India',
       address:
-        'H. No. 2490/10, S. No. 1932, Anand Heights, In front of Bank of Maharashtra, Supa-Parner Road, Parner, Ahilyanagar (Ahmednagar), Maharashtra - 413202 / 414302',
+        'Anand Heights, Supa-Parner Road, Parner, Ahilyanagar, Maharashtra – 414302',
       phone: '+91 8793939393',
     },
     {
       id: 'saudi-office',
-      label: 'Saudi Arabia Operations HQ',
+      label: 'Saudi Arabia Office',
       country: 'Saudi Arabia',
-      address: 'Aziziya District, Makkah Al-Mukarramah, Kingdom of Saudi Arabia',
+      address: 'Aziziya, Makkah, Kingdom of Saudi Arabia',
       phone: '+966 0582995252',
     },
   ],
@@ -84,13 +84,13 @@ export const INITIAL_CMS: CmsConfig = {
     {
       id: 'dir-1',
       name: 'Dr. Mudasseer Rafik Sayyed',
-      role: 'Director',
+      role: 'Director • +91 8793939393',
       badge: 'Director',
     },
     {
       id: 'dir-2',
       name: 'Mr. Zahir Ali Pathan',
-      role: 'Director',
+      role: 'Director • +91 9764444044',
       badge: 'Director',
     },
   ],
@@ -98,173 +98,75 @@ export const INITIAL_CMS: CmsConfig = {
     {
       id: 'partner-1',
       name: 'Dera Aljazeera Company',
-      city: 'Makkah Al-Mukarramah, KSA',
-      role: 'Authorized Saudi Catering & Logistics Partner (Hajj 2026)',
+      city: 'Jabal Al Noor, Makkah • KSA: 0566066864',
+      role: 'CR: 4031233644 • Authorized Saudi Catering Partner (Hajj 2026)',
       verified: true,
     },
     {
       id: 'partner-2',
-      name: 'Ruyat Al Fouad / Vision Alfouad Catering Services Co.',
-      city: 'Makkah Al-Mukarramah, KSA',
-      role: 'Licensed Central Kitchen & Compliance Partner (Hajj 2026)',
+      name: 'Ruyat Al Fouad Catering Services Co.',
+      city: 'Al Shawqiyyah, Makkah • KSA: 0555509365',
+      role: 'Vision Alfouad • CR: 4031248609 • Licensed Kitchen Partner (Hajj 2026)',
       verified: true,
     },
   ],
   bankDetails: {
-    bankName: 'Bank of Maharashtra (Parner Branch)',
+    bankName: 'Bank of Maharashtra (Current Account)',
     accountName: 'Faith Food Industries',
-    accountNumber: '6041-XXXX-XXXX-8932',
-    ifscOrIban: 'MAHB0000312',
+    accountNumber: '60510251469',
+    ifscOrIban: 'MAHB0001834',
   },
 };
 
+const mkDishes = (prefix: string, items: string[]) =>
+  items.map((name, i) => ({
+    id: `${prefix}-${i + 1}`,
+    name,
+    tag: i < 2 ? ('Signature' as const) : undefined,
+  }));
+
 export const INITIAL_MENU: WeeklyMenu = {
   Sunday: {
-    Breakfast: [
-      { id: 'sun-b1', name: 'Mutton Paya Shorba', description: 'Slow-simmered spiced broth', tag: 'Signature' },
-      { id: 'sun-b2', name: 'Tandoori Naan & Sheermal', tag: 'High Protein' },
-      { id: 'sun-b3', name: 'Cardamom Masala Chai & Dates', tag: 'Beverage' },
-    ],
-    Lunch: [
-      { id: 'sun-l1', name: 'Royal Mutton Dum Biryani', description: 'Aged basmati with saffron & mint', tag: 'Signature' },
-      { id: 'sun-l2', name: 'Burani Raita & Kachumber Salad', tag: 'Light' },
-      { id: 'sun-l3', name: 'Shahi Tukda', tag: 'Signature' },
-    ],
-    'Evening Refreshment': [
-      { id: 'sun-e1', name: 'Keema Samosa & Mint Chutney' },
-      { id: 'sun-e2', name: 'Sulaimani Lemon Tea', tag: 'Beverage' },
-    ],
-    Dinner: [
-      { id: 'sun-d1', name: 'Chicken Angara', description: 'Smoky charcoal-kissed gravy', tag: 'Signature' },
-      { id: 'sun-d2', name: 'Rumali Roti & Jeera Rice' },
-      { id: 'sun-d3', name: 'Dal Tadka', tag: 'High Protein' },
-    ],
+    Breakfast: mkDishes('sun-b', ['Paya', 'Suji Halwa', 'Bread', 'Butter', 'Jam', 'Honey', 'Rumali Roti', 'Tea']),
+    Lunch: mkDishes('sun-l', ['Mutter Rice', 'Chicken Korma', 'Aloo Palak', 'Pickle', 'Rumali Roti', 'Tea', 'Green Salad']),
+    'Evening Refreshment': mkDishes('sun-e', ['Daily Evening Refreshment', 'Masala Chai & Biscuits']),
+    Dinner: mkDishes('sun-d', ['Panchratna Dal', 'Plain Rice', 'Egg Masala', 'Turat ki Sabzi', 'Fruit of the Day', 'Pickle', 'Rumali Roti', 'Tea', 'Green Salad']),
   },
   Monday: {
-    Breakfast: [
-      { id: 'mon-b1', name: 'Delhi Nihari', description: 'Overnight tender stew with ginger juliennes', tag: 'Signature' },
-      { id: 'mon-b2', name: 'Khamiri Roti' },
-      { id: 'mon-b3', name: 'Adrak Chai & Fresh Banana', tag: 'Beverage' },
-    ],
-    Lunch: [
-      { id: 'mon-l1', name: 'Chicken Korma', tag: 'Signature' },
-      { id: 'mon-l2', name: 'Dal Fry & Steamed Basmati Rice' },
-      { id: 'mon-l3', name: 'Tawa Chapati & Pickle' },
-    ],
-    'Evening Refreshment': [
-      { id: 'mon-e1', name: 'Batata Vada / Poha' },
-      { id: 'mon-e2', name: 'Elaichi Tea', tag: 'Beverage' },
-    ],
-    Dinner: [
-      { id: 'mon-d1', name: 'Mutton Rogan Josh', tag: 'Signature' },
-      { id: 'mon-d2', name: 'Rumali Roti & Zeera Pulao' },
-      { id: 'mon-d3', name: 'Moong Dal Khichdi (Senior-Friendly)', tag: 'Light' },
-    ],
+    Breakfast: mkDishes('mon-b', ['Mutton Kheema', 'Masala Rice', 'Bread', 'Butter', 'Jam', 'Honey', 'Rumali Roti', 'Tea']),
+    Lunch: mkDishes('mon-l', ['Jeera Rice', 'Fish Curry', 'Sova Palak Methi', 'Pickle', 'Rumali Roti', 'Tea', 'Green Salad']),
+    'Evening Refreshment': mkDishes('mon-e', ['Daily Evening Refreshment', 'Elaichi Tea & Snacks']),
+    Dinner: mkDishes('mon-d', ['Moong ki Dal', 'Mutton Yakhni Pulao', 'Dahi Raita + Papad', 'Mix Vegetable', 'Fruit of the Day', 'Pickle', 'Rumali Roti', 'Tea', 'Green Salad']),
   },
   Tuesday: {
-    Breakfast: [
-      { id: 'tue-b1', name: 'Aloo Paratha with Curd & Pickle' },
-      { id: 'tue-b2', name: 'Boiled Eggs (2 pcs)', tag: 'High Protein' },
-      { id: 'tue-b3', name: 'Hot Masala Chai', tag: 'Beverage' },
-    ],
-    Lunch: [
-      { id: 'tue-l1', name: 'Hyderabadi Chicken Tahari', tag: 'Signature' },
-      { id: 'tue-l2', name: 'Mirchi ka Salan & Baghara Baingan' },
-      { id: 'tue-l3', name: 'Boondi Raita', tag: 'Light' },
-    ],
-    'Evening Refreshment': [
-      { id: 'tue-e1', name: 'Onion Pakoda & Tamarind Chutney' },
-      { id: 'tue-e2', name: 'Ginger Tea', tag: 'Beverage' },
-    ],
-    Dinner: [
-      { id: 'tue-d1', name: 'Bhuna Gosht', tag: 'Signature' },
-      { id: 'tue-d2', name: 'Dal Tadka & Rumali Roti' },
-      { id: 'tue-d3', name: 'Plain Basmati Rice' },
-    ],
+    Breakfast: mkDishes('tue-b', ['Anda Burji', 'Shabudana Khichdi', 'Bread', 'Butter', 'Jam', 'Honey', 'Rumali Roti', 'Tea']),
+    Lunch: mkDishes('tue-l', ['Masoori Rice', 'Mutton Kadai', 'Aloo Shimla', 'Pickle', 'Rumali Roti', 'Tea', 'Green Salad']),
+    'Evening Refreshment': mkDishes('tue-e', ['Daily Evening Refreshment', 'Ginger Tea & Pakoda']),
+    Dinner: mkDishes('tue-d', ['Khatti Dal', 'Saffron Rice', 'Chicken Afghani', 'Veg Kolhapuri', 'Fruit of the Day', 'Pickle', 'Rumali Roti', 'Tea', 'Green Salad']),
   },
   Wednesday: {
-    Breakfast: [
-      { id: 'wed-b1', name: 'Mutton Keema & Pav / Paratha', tag: 'High Protein' },
-      { id: 'wed-b2', name: 'Sooji Halwa' },
-      { id: 'wed-b3', name: 'Masala Chai', tag: 'Beverage' },
-    ],
-    Lunch: [
-      { id: 'wed-l1', name: 'Lucknowi Mutton Pulao', tag: 'Signature' },
-      { id: 'wed-l2', name: 'Chicken Changezi' },
-      { id: 'wed-l3', name: 'Fresh Green Salad', tag: 'Light' },
-    ],
-    'Evening Refreshment': [
-      { id: 'wed-e1', name: 'Veg Sandwich & Biscuits' },
-      { id: 'wed-e2', name: 'Cardamom Tea', tag: 'Beverage' },
-    ],
-    Dinner: [
-      { id: 'wed-d1', name: 'Butter Chicken (Mild)', tag: 'Signature' },
-      { id: 'wed-d2', name: 'Mix Veg Sabzi & Dal Makhani' },
-      { id: 'wed-d3', name: 'Rumali Roti & Steamed Rice' },
-    ],
+    Breakfast: mkDishes('wed-b', ['Nihari', 'Upma', 'Bread', 'Butter', 'Jam', 'Honey', 'Rumali Roti', 'Tea']),
+    Lunch: mkDishes('wed-l', ['Bagara Kolam Rice', 'Butter Chicken', 'Bhindi ki Sabzi', 'Pickle', 'Rumali Roti', 'Tea', 'Green Salad']),
+    'Evening Refreshment': mkDishes('wed-e', ['Daily Evening Refreshment', 'Cardamom Tea & Sandwich']),
+    Dinner: mkDishes('wed-d', ['Dal Fry', 'Fried Rice', 'Chicken Manchurian Gravy', 'Veg Kofta Curry', 'Fruit of the Day', 'Pickle', 'Rumali Roti', 'Tea', 'Green Salad']),
   },
   Thursday: {
-    Breakfast: [
-      { id: 'thu-b1', name: 'Chana Masala & Puri / Bhature' },
-      { id: 'thu-b2', name: 'Omelette / Boiled Egg', tag: 'High Protein' },
-      { id: 'thu-b3', name: 'Hot Tea & Dates', tag: 'Beverage' },
-    ],
-    Lunch: [
-      { id: 'thu-l1', name: 'Chicken Tikka Biryani', tag: 'Signature' },
-      { id: 'thu-l2', name: 'Dal Tadka & Mix Raita' },
-      { id: 'thu-l3', name: 'Gulab Jamun' },
-    ],
-    'Evening Refreshment': [
-      { id: 'thu-e1', name: 'Chana Jor Garam & Khakhra' },
-      { id: 'thu-e2', name: 'Masala Chai', tag: 'Beverage' },
-    ],
-    Dinner: [
-      { id: 'thu-d1', name: 'Mutton Karahi', tag: 'Signature' },
-      { id: 'thu-d2', name: 'Tawa Roti & Jeera Rice' },
-      { id: 'thu-d3', name: 'Yellow Dal', tag: 'Light' },
-    ],
+    Breakfast: mkDishes('thu-b', ['Puri Bhaji', 'Poha', 'Bread', 'Butter', 'Jam', 'Honey', 'Rumali Roti', 'Tea']),
+    Lunch: mkDishes('thu-l', ['Dahi Raita', 'Mutton Biryani', 'Aloo Baingan', 'Pickle', 'Rumali Roti', 'Tea', 'Green Salad']),
+    'Evening Refreshment': mkDishes('thu-e', ['Daily Evening Refreshment', 'Masala Chai & Dates']),
+    Dinner: mkDishes('thu-d', ['Dal Tadka', 'Khichdi', 'Chicken Angara', 'Dahi Kadhi', 'Fruit of the Day', 'Pickle', 'Rumali Roti', 'Tea', 'Green Salad']),
   },
   Friday: {
-    Breakfast: [
-      { id: 'fri-b1', name: 'Special Jummah Nihari & Paya', tag: 'Signature' },
-      { id: 'fri-b2', name: 'Sheermal & Tandoori Roti' },
-      { id: 'fri-b3', name: 'Saffron Kahwa & Chai', tag: 'Beverage' },
-    ],
-    Lunch: [
-      { id: 'fri-l1', name: 'Jummah Special Mutton Zafrani Biryani', tag: 'Signature' },
-      { id: 'fri-l2', name: 'Chicken Reshmi Masala' },
-      { id: 'fri-l3', name: 'Sheer Khurma & Raita' },
-    ],
-    'Evening Refreshment': [
-      { id: 'fri-e1', name: 'Dates, Dry Fruits & Fruit Chaat', tag: 'Light' },
-      { id: 'fri-e2', name: 'Mint Tea', tag: 'Beverage' },
-    ],
-    Dinner: [
-      { id: 'fri-d1', name: 'Chicken Angara & Dal Tadka', tag: 'Signature' },
-      { id: 'fri-d2', name: 'Rumali Roti & Steamed Rice' },
-      { id: 'fri-d3', name: 'Bhindi / Aloo Jeera Sabzi' },
-    ],
+    Breakfast: mkDishes('fri-b', ['Green Keema', 'Chaval ki Kheer', 'Bread', 'Butter', 'Jam', 'Honey', 'Rumali Roti', 'Tea']),
+    Lunch: mkDishes('fri-l', ['Steam Rice', 'Chicken Peshawari', 'Mix Vegetable', 'Pickle', 'Rumali Roti', 'Tea', 'Green Salad']),
+    'Evening Refreshment': mkDishes('fri-e', ['Daily Evening Refreshment', 'Mint Tea & Fruit Chaat']),
+    Dinner: mkDishes('fri-d', ['Masoor ki Dal', 'Khichda', 'Chicken Masala', 'Dahi Raita + Papad', 'Fruit of the Day', 'Pickle', 'Rumali Roti', 'Tea', 'Green Salad']),
   },
   Saturday: {
-    Breakfast: [
-      { id: 'sat-b1', name: 'Upma / Poha & Boiled Egg', tag: 'Light' },
-      { id: 'sat-b2', name: 'Bread Butter & Jam' },
-      { id: 'sat-b3', name: 'Masala Chai', tag: 'Beverage' },
-    ],
-    Lunch: [
-      { id: 'sat-l1', name: 'Mutton Dalcha & Baghara Rice', tag: 'Signature' },
-      { id: 'sat-l2', name: 'Chicken Fry' },
-      { id: 'sat-l3', name: 'Kachumber Salad', tag: 'Light' },
-    ],
-    'Evening Refreshment': [
-      { id: 'sat-e1', name: 'Aloo Bonda & Green Chutney' },
-      { id: 'sat-e2', name: 'Hot Tea', tag: 'Beverage' },
-    ],
-    Dinner: [
-      { id: 'sat-d1', name: 'Chicken Kadai', tag: 'Signature' },
-      { id: 'sat-d2', name: 'Dal Tadka & Rumali Roti' },
-      { id: 'sat-d3', name: 'Peas Pulao' },
-    ],
+    Breakfast: mkDishes('sat-b', ['Chole Masala', 'Boil Anda', 'Bread', 'Butter', 'Jam', 'Honey', 'Rumali Roti', 'Tea']),
+    Lunch: mkDishes('sat-l', ['Basmati Jeera Rice', 'Mutton Dal Gosht', 'Veg Kadai', 'Pickle', 'Rumali Roti', 'Tea', 'Green Salad']),
+    'Evening Refreshment': mkDishes('sat-e', ['Daily Evening Refreshment', 'Hot Tea & Bonda']),
+    Dinner: mkDishes('sat-d', ['Akhi Masoor Dal', 'Masoor Keema Pulav', 'Kofta Masala', 'Lauki Chana Dal', 'Fruit of the Day', 'Pickle', 'Rumali Roti', 'Tea', 'Green Salad']),
   },
 };
 

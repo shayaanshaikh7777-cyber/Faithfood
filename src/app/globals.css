@@ -1,17 +1,18 @@
 @import "tailwindcss";
 
 :root {
-  --background: #fafafc;
-  --foreground: #170d20;
+  --background: #faf8f5;
+  --foreground: #160222;
   --primary: #3b0a54;
-  --accent: #f59e0b;
+  --accent: #f39c12;
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-inter), system-ui, sans-serif;
+  --font-sans: var(--font-jakarta), var(--font-inter), system-ui, sans-serif;
   --font-heading: var(--font-jakarta), system-ui, sans-serif;
+  --font-serif: var(--font-playfair), Georgia, serif;
   --font-urdu: var(--font-urdu), serif;
   --font-hindi: var(--font-devanagari), sans-serif;
   --font-arabic: var(--font-cairo), sans-serif;
@@ -22,14 +23,14 @@ html {
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: var(--font-inter), system-ui, -apple-system, sans-serif;
+  background: #faf8f5;
+  color: #160222;
+  font-family: var(--font-jakarta), var(--font-inter), system-ui, -apple-system, sans-serif;
   overflow-x: hidden;
 }
 
-h1, h2, h3, h4, .font-heading {
-  font-family: var(--font-jakarta), system-ui, sans-serif;
+.font-serif-display {
+  font-family: var(--font-playfair), Georgia, serif;
 }
 
 .font-urdu {
@@ -45,33 +46,44 @@ h1, h2, h3, h4, .font-heading {
   font-family: var(--font-cairo), sans-serif;
 }
 
-/* Soft 3D Glassmorphism & Elevation */
-.glass-card {
-  background: rgba(255, 255, 255, 0.85);
+/* Signature Royal Purple & Cream Glassmorphism */
+.glass-purple {
+  background: rgba(36, 4, 54, 0.72);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
-  border: 1px solid rgba(59, 10, 84, 0.1);
+  border: 1px solid rgba(251, 191, 36, 0.22);
+}
+
+.glass-light {
+  background: rgba(255, 255, 255, 0.85);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(232, 222, 200, 0.9);
+}
+
+.glass-card {
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid #e8dec8;
   box-shadow:
-    0 12px 32px -8px rgba(59, 10, 84, 0.12),
-    0 4px 10px -2px rgba(245, 158, 11, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    0 12px 32px -8px rgba(59, 10, 84, 0.1),
+    0 4px 10px -2px rgba(243, 156, 18, 0.08);
 }
 
-.glass-dark {
-  background: rgba(59, 10, 84, 0.94);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  box-shadow: 0 20px 44px -10px rgba(31, 4, 46, 0.45);
+.islamic-pattern {
+  background-color: #240436;
+  background-image: radial-gradient(rgba(251, 191, 36, 0.14) 1px, transparent 1px);
+  background-size: 24px 24px;
 }
 
-/* Native <dialog> modal scroll containment (per modern-web-guidance dialog guide) */
+/* Native <dialog> modal scroll containment */
 dialog:modal {
   overscroll-behavior: contain;
 }
 
 dialog::backdrop {
-  background: rgba(23, 13, 32, 0.68);
+  background: rgba(22, 2, 34, 0.72);
   backdrop-filter: blur(6px);
   overflow: hidden;
   overscroll-behavior: contain;
