@@ -1,3 +1,16 @@
+interface CapacitorWindow extends Window {
+  Capacitor?: {
+    isNativePlatform?: () => boolean;
+    Plugins?: {
+      AlarmAudio?: {
+        playAlarm?: (opts: { usage: 'USAGE_ALARM'; volume: number }) => Promise<void>;
+        stopAlarm?: () => Promise<void>;
+      };
+    };
+  };
+  webkitAudioContext?: typeof AudioContext;
+}
+
 class SirenGenerator {
   private ctx: AudioContext | null = null;
   private osc1: OscillatorNode | null = null;
@@ -7,13 +20,14 @@ class SirenGenerator {
   private vibrateIntervalId: ReturnType<typeof setInterval> | null = null;
   private wakeLock: { release?: () => Promise<void> } | null = null;
   private isPlaying = false;
+  private isDutyArmed = false;
 
   public async unlockAndArm() {
     if (typeof window === 'undefined') return;
+    this.isDutyArmed = true;
     try {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const w = window as CapacitorWindow;
+      const AudioCtx = window.AudioContext || w.webkitAudioContext;
       if (AudioCtx) {
         if (!this.ctx) this.ctx = new AudioCtx();
         if (this.ctx.state === 'suspended') {
@@ -25,18 +39,37 @@ class SirenGenerator {
         await Notification.requestPermission().catch(() => {});
       }
 
-      if ('wakeLock' in navigator) {
-        const wl = await (
-          navigator as unknown as {
-            wakeLock: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
-          }
-        ).wakeLock
-          .request('screen')
-          .catch(() => null);
-        if (wl) this.wakeLock = wl;
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/sw.js').catch(() => {});
       }
+
+      await this.requestWakeLock();
     } catch {
       // ignore
+    }
+  }
+
+  public async requestWakeLock() {
+    if (typeof navigator === 'undefined' || !('wakeLock' in navigator)) return;
+    try {
+      const wl = await (
+        navigator as unknown as {
+          wakeLock: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+        }
+      ).wakeLock
+        .request('screen')
+        .catch(() => null);
+      if (wl) this.wakeLock = wl;
+    } catch {
+      // ignore
+    }
+  }
+
+  public async releaseWakeLock() {
+    this.isDutyArmed = false;
+    if (this.wakeLock?.release) {
+      await this.wakeLock.release().catch(() => {});
+      this.wakeLock = null;
     }
   }
 
@@ -44,26 +77,58 @@ class SirenGenerator {
     this.unlockAndArm();
   }
 
-  public notifyEmergency(title: string, body: string) {
+  public notifyEmergency(title: string, body: string, tag = 'ffi-emergency-alarm') {
     if (typeof window === 'undefined' || !('Notification' in window)) return;
     if (Notification.permission !== 'granted') return;
+
+    const options: NotificationOptions & { vibrate?: number[] } = {
+      body,
+      icon: '/icon.svg',
+      badge: '/icon.svg',
+      requireInteraction: true,
+      tag,
+      vibrate: [600, 200, 600, 200, 600],
+    };
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.ready
+        .then((reg) => reg.showNotification(title, options))
+        .catch(() => {
+          try {
+            new Notification(title, options);
+          } catch {
+            // ignore
+          }
+        });
+      return;
+    }
+
     try {
-      new Notification(title, {
-        body,
-        requireInteraction: true,
-        tag: 'ffi-emergency-alarm',
-      });
+      new Notification(title, options);
     } catch {
-      // fallback if service worker notification required
+      // ignore
     }
   }
 
   public start() {
     if (typeof window === 'undefined' || this.isPlaying) return;
+    const w = window as CapacitorWindow;
+
+    // Native Android Capacitor bridge (AudioAttributes.USAGE_ALARM bypasses Silent/DND)
     try {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (w.Capacitor?.Plugins?.AlarmAudio?.playAlarm) {
+        w.Capacitor.Plugins.AlarmAudio.playAlarm({ usage: 'USAGE_ALARM', volume: 1.0 }).catch(() => {});
+      }
+    } catch {
+      // ignore if running in web browser
+    }
+
+    if (this.isDutyArmed && !this.wakeLock) {
+      this.requestWakeLock();
+    }
+
+    try {
+      const AudioCtx = window.AudioContext || w.webkitAudioContext;
       if (!AudioCtx) return;
 
       if (!this.ctx) {
@@ -81,7 +146,7 @@ class SirenGenerator {
       osc2.type = 'square';
       osc1.frequency.setValueAtTime(880, this.ctx.currentTime);
       osc2.frequency.setValueAtTime(440, this.ctx.currentTime);
-      gain.gain.setValueAtTime(0.32, this.ctx.currentTime);
+      gain.gain.setValueAtTime(0.35, this.ctx.currentTime);
 
       osc1.connect(gain);
       osc2.connect(gain);
@@ -116,6 +181,17 @@ class SirenGenerator {
   }
 
   public stop() {
+    if (typeof window !== 'undefined') {
+      const w = window as CapacitorWindow;
+      try {
+        if (w.Capacitor?.Plugins?.AlarmAudio?.stopAlarm) {
+          w.Capacitor.Plugins.AlarmAudio.stopAlarm().catch(() => {});
+        }
+      } catch {
+        // ignore
+      }
+    }
+
     if (this.intervalId) {
       clearInterval(this.intervalId);
       this.intervalId = null;

@@ -56,9 +56,25 @@ export function Navbar() {
               {cms.announcementTicker}
             </p>
           </div>
-          <div className="flex items-center gap-2 text-[11px] font-bold text-[#FBBF24]">
+          <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-[#FBBF24]">
             <Phone className="h-3.5 w-3.5" />
             <span>{cms.phones.join(' / ')}</span>
+            <span
+              role="status"
+              className={`ml-1 inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${
+                !isOnline
+                  ? 'bg-red-600 text-white'
+                  : isSyncing || pendingOfflineCount > 0
+                  ? 'bg-[#FBBF24] text-[#160222]'
+                  : 'bg-emerald-600 text-white'
+              }`}
+            >
+              {!isOnline
+                ? `🔴 Offline — Saved Safely on Device (${pendingOfflineCount} queued)`
+                : isSyncing || pendingOfflineCount > 0
+                ? `🟡 Syncing (${pendingOfflineCount} items...)`
+                : '🟢 Online'}
+            </span>
           </div>
         </div>
       </div>

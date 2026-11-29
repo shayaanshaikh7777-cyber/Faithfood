@@ -2,10 +2,18 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
-import { AlertTriangle, Lock, MapPin, Truck, Volume2, VolumeX, X } from 'lucide-react';
+import { AlertTriangle, Lock, MapPin, Mic, Truck, Volume2, VolumeX, X } from 'lucide-react';
 import { useFaithFood } from '@/context/FaithFoodContext';
 import { emergencySiren } from '@/lib/audioSiren';
 import { haversineMeters } from '@/lib/seedData';
+import {
+  getActiveClaims,
+  getAlertClaimedQty,
+  getAlertRemainingQty,
+  getAlertTotalQty,
+  isAlertDelivered,
+  isStaffInActiveWave,
+} from '@/lib/alertUtils';
 
 const STAFF_SESSION_KEY = 'ffi_staff_session_id_v1';
 
@@ -24,14 +32,13 @@ export function EmergencyAlarmOverlay() {
   const [etaMinutes, setEtaMinutes] = useState<number>(5);
   const [submitting, setSubmitting] = useState(false);
 
-  // Tick every 1s for Wave 1 (0-15s) -> Wave 2 (15s+) geofence expansion
+  // Tick every 1s for Wave 1 (0-20s) -> Wave 2 (20s+) & Overdue ETA detection
   useEffect(() => {
     Promise.resolve().then(() => setNowMs(Date.now()));
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
 
-  // Determine current logged-in staff on /staff
   const currentStaff = useMemo(() => {
     if (typeof sessionStorage === 'undefined') return null;
     const savedId = sessionStorage.getItem(STAFF_SESSION_KEY);
@@ -41,45 +48,78 @@ export function EmergencyAlarmOverlay() {
   const isStaffScreen = pathname?.startsWith('/staff');
   const isAdminScreen = pathname?.startsWith('/admin') || pathname?.startsWith('/operations');
 
-  // Filter alerts with Sender Exclusion + Geofence Wave 1 (<=300m) / Wave 2 (>15s)
   const matchingAlerts = useMemo(() => {
     if (!isStaffScreen && !isAdminScreen) return [];
 
-    return state.alerts.filter((alert) => {
-      if (alert.status !== 'Unclaimed') return false;
-      if (dismissedIds.includes(alert.id)) return false;
+    return state.alerts
+      .map((alert) => {
+        if (isAlertDelivered(alert.status)) return null;
+        if (dismissedIds.includes(alert.id)) return null;
 
-      // 1. SENDER EXCLUSION: Do NOT ring on requester's own phone
-      if (isStaffScreen && currentStaff) {
-        if (
-          currentStaff.id === alert.requesterStaffId ||
-          (currentStaff.assignedBuilding !== undefined &&
-            currentStaff.assignedBuilding === (alert.requesterBuilding ?? alert.buildingNo))
-        ) {
-          return false;
+        const remaining = getAlertRemainingQty(alert);
+        const activeClaims = getActiveClaims(alert);
+        const overdueClaims = activeClaims.filter(
+          (c) =>
+            c.status === 'IN_TRANSIT' &&
+            nowMs > 0 &&
+            nowMs > new Date(c.claimed_at).getTime() + c.eta_minutes * 60000
+        );
+
+        // 1. SENDER EXCLUSION: Never ring on requester's own phone
+        if (isStaffScreen && currentStaff) {
+          const isRequester =
+            currentStaff.id === alert.requesterStaffId ||
+            (currentStaff.assignedBuilding !== undefined &&
+              currentStaff.assignedBuilding === (alert.requesterBuilding ?? alert.buildingNo));
+          if (isRequester) return null;
+
+          // Check if this staff member already has an active IN_TRANSIT claim
+          const myActiveClaim = activeClaims.find(
+            (c) => c.staff_id === currentStaff.id && c.status === 'IN_TRANSIT'
+          );
+          const isMyClaimOverdue = overdueClaims.some((c) => c.staff_id === currentStaff.id);
+
+          // If I already claimed and it's NOT overdue, keep my siren silent
+          if (myActiveClaim && !isMyClaimOverdue) return null;
+
+          // If fully claimed and my claim isn't overdue, don't ring me
+          if (remaining <= 0 && !isMyClaimOverdue) return null;
+
+          // Smart Wave Routing (0-20s top 5 nearest with stock + Central Kitchen; 20s+ all active)
+          const reqBldg = state.buildings.find((b) => b.buildingNo === alert.buildingNo);
+          const tLat = alert.requesterLat ?? reqBldg?.lat;
+          const tLng = alert.requesterLng ?? reqBldg?.lng;
+          if (!isMyClaimOverdue && nowMs > 0) {
+            const waveInfo = isStaffInActiveWave(
+              currentStaff,
+              alert,
+              state.staff,
+              state.inventory,
+              tLat,
+              tLng,
+              nowMs
+            );
+            if (!waveInfo.eligible) return null;
+            return { alert, overdueClaims, isMyClaimOverdue, wave: waveInfo.wave };
+          }
+          return { alert, overdueClaims, isMyClaimOverdue: true, wave: 1 as const };
         }
 
-        // 2. ZOMATO-STYLE GEOFENCING (0-300m Wave 1, 15s Wave 2 expansion)
-        const reqBldg = state.buildings.find((b) => b.buildingNo === alert.buildingNo);
-        const tLat = alert.requesterLat ?? reqBldg?.lat;
-        const tLng = alert.requesterLng ?? reqBldg?.lng;
-        const dist =
-          tLat !== undefined && tLng !== undefined
-            ? haversineMeters(currentStaff.lat, currentStaff.lng, tLat, tLng)
-            : 0;
-        const elapsedSec = nowMs > 0 ? Math.floor((nowMs - new Date(alert.triggeredAt).getTime()) / 1000) : 0;
-
-        if (elapsedSec < 15 && dist > 300) {
-          return false; // Wave 1: only staff within 300m (and Admin) receive immediate alarm
+        // Admin Screen: ring for unfulfilled alerts OR any alert with an overdue claim
+        if (remaining > 0 || overdueClaims.length > 0) {
+          return { alert, overdueClaims, isMyClaimOverdue: false, wave: 1 as const };
         }
-      }
+        return null;
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+  }, [state.alerts, state.buildings, state.staff, state.inventory, dismissedIds, isStaffScreen, isAdminScreen, currentStaff, nowMs]);
 
-      return true;
-    });
-  }, [state.alerts, state.buildings, dismissedIds, isStaffScreen, isAdminScreen, currentStaff, nowMs]);
-
-  const topAlert = matchingAlerts[0] || null;
-  const effectiveClaimQty = claimQty ?? topAlert?.remainingQty ?? 50;
+  const topItem = matchingAlerts[0] || null;
+  const topAlert = topItem?.alert || null;
+  const topTotal = topAlert ? getAlertTotalQty(topAlert) : 0;
+  const topClaimed = topAlert ? getAlertClaimedQty(topAlert) : 0;
+  const topRemaining = topAlert ? getAlertRemainingQty(topAlert) : 0;
+  const effectiveClaimQty = claimQty ?? (topRemaining > 0 ? topRemaining : 1);
 
   const distanceToAlert = useMemo(() => {
     if (!topAlert || !currentStaff) return null;
@@ -104,9 +144,13 @@ export function EmergencyAlarmOverlay() {
       }
       if (!sirenMuted) {
         emergencySiren.start();
+        const isOverdue = (topItem?.overdueClaims.length ?? 0) > 0;
         emergencySiren.notifyEmergency(
-          `NEEDED: ${topAlert.itemName} • Building ${topAlert.buildingNo}`,
-          `${topAlert.dayOfWeek || ''} ${topAlert.mealType}`
+          isOverdue
+            ? `OVERDUE ETA: Building ${topAlert.buildingNo} (${topAlert.itemName})`
+            : `NEEDED: ${topAlert.itemName} • Building ${topAlert.buildingNo}`,
+          `${topClaimed}/${topTotal} Claimed • ${topRemaining} ${topAlert.unit} still needed`,
+          topAlert.id
         );
       } else {
         emergencySiren.stop();
@@ -121,7 +165,7 @@ export function EmergencyAlarmOverlay() {
     return () => {
       emergencySiren.stop();
     };
-  }, [topAlert, sirenMuted]);
+  }, [topAlert, topItem, topClaimed, topTotal, topRemaining, sirenMuted]);
 
   const handleAcknowledgeDismiss = () => {
     if (!topAlert) return;
@@ -132,7 +176,7 @@ export function EmergencyAlarmOverlay() {
 
   const handleClaim = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!topAlert) return;
+    if (!topAlert || topRemaining <= 0) return;
     setSubmitting(true);
     const myBldg = currentStaff?.assignedBuilding || claimBuilding;
     const myName = currentStaff?.name || claimStaff.trim() || `Building ${myBldg} Staff`;
@@ -140,11 +184,12 @@ export function EmergencyAlarmOverlay() {
     await dispatchAction({
       type: 'CLAIM_ALERT',
       alertId: topAlert.id,
+      claimedByStaffId: currentStaff?.id,
       claimedByBuilding: myBldg,
       claimedByStaff: myName,
       claimedByPhone: currentStaff?.phone,
       claimedByRole: currentStaff?.role,
-      claimedQty: Math.min(effectiveClaimQty, topAlert.remainingQty),
+      claimedQty: Math.max(1, Math.min(effectiveClaimQty, topRemaining)),
       etaMinutes,
     });
     emergencySiren.stop();
@@ -166,15 +211,16 @@ export function EmergencyAlarmOverlay() {
     >
       {topAlert && (
         <div className="overflow-hidden rounded-[20px]">
-          {/* Flashing Priority Header */}
           <div className="emergency-pulse flex items-center justify-between bg-gradient-to-r from-red-700 via-red-600 to-[#F39C12] px-5 py-4 text-white">
             <div className="flex items-center gap-3">
               <AlertTriangle className="h-7 w-7 animate-bounce text-[#FBBF24]" />
               <div>
                 <p className="text-[11px] font-extrabold uppercase tracking-wider text-amber-100">
-                  {topAlert.urgency || 'Critical'} Priority •{' '}
+                  {topItem && topItem.overdueClaims.length > 0
+                    ? '⚠️ OVERDUE SUPPLIER ALARM • '
+                    : `${topAlert.urgency || 'Critical'} Priority • `}
                   {distanceToAlert !== null
-                    ? `${distanceToAlert}m away • ${distanceToAlert <= 300 ? 'Nearest Active' : 'Wave 2 Broadcast'}`
+                    ? `${distanceToAlert}m away • ${topItem?.wave === 1 ? 'Wave 1 Nearest Active' : 'Wave 2 All-Staff Broadcast'}`
                     : '30-Building Broadcast'}
                 </p>
                 <h1 id="emergency-alarm-title" className="font-heading text-lg font-extrabold">
@@ -202,10 +248,10 @@ export function EmergencyAlarmOverlay() {
             </div>
           </div>
 
-          {/* Highlighted Immutable (Locked) Request Message */}
           <div className="space-y-4 p-5">
+            {/* Immutable Locked Card */}
             <div className="rounded-2xl border-2 border-red-500 bg-[#240436] p-4 text-white shadow-inner">
-              <div className="mb-1.5 flex items-center justify-between gap-2">
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1 rounded-full bg-[#FBBF24] px-2.5 py-0.5 text-[10px] font-extrabold text-[#160222]">
                   <Lock className="h-3 w-3" />
                   IMMUTABLE LOCKED REQUEST
@@ -218,90 +264,114 @@ export function EmergencyAlarmOverlay() {
                 )}
               </div>
               <p className="font-serif-display text-lg font-extrabold text-[#FBBF24]">
-                NEEDED: {topAlert.itemName} • Building {topAlert.buildingNo} (
+                URGENT: {topAlert.itemName} — Building {topAlert.buildingNo} (
                 {topAlert.dayOfWeek || 'Today'} {topAlert.mealType})
               </p>
-              <p className="mt-1 text-xs text-[#F4EFE6]">Requested by {topAlert.triggeredBy}</p>
+              <p className="mt-1 text-xs font-bold text-amber-200">
+                {topClaimed} / {topTotal} Claimed • {topRemaining} {topAlert.unit} Still Needed
+              </p>
+              <p className="mt-0.5 text-xs text-[#F4EFE6]">Requested by {topAlert.triggeredBy}</p>
+
+              {topAlert.voiceNoteData && (
+                <div className="mt-3 rounded-xl bg-white/10 p-2.5">
+                  <p className="mb-1 flex items-center gap-1 text-[11px] font-bold text-[#FBBF24]">
+                    <Mic className="h-3.5 w-3.5" />
+                    Supervisor 5s Urgent Voice Note:
+                  </p>
+                  <audio controls src={topAlert.voiceNoteData} className="h-8 w-full" />
+                </div>
+              )}
             </div>
 
-            {/* Claim Form: MAIN DE RAHA HOON */}
-            <form onSubmit={handleClaim} className="space-y-3">
-              <div className="grid grid-cols-2 gap-3">
-                {!currentStaff && (
-                  <>
-                    <div>
-                      <label htmlFor="claim-bldg" className="mb-1 block text-xs font-semibold text-slate-700">
-                        Your Building (1–30)
-                      </label>
-                      <select
-                        id="claim-bldg"
-                        value={claimBuilding}
-                        onChange={(e) => setClaimBuilding(Number(e.target.value))}
-                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold"
-                      >
-                        {Array.from({ length: 30 }, (_, i) => i + 1).map((n) => (
-                          <option key={n} value={n} disabled={n === topAlert.buildingNo}>
-                            Building #{n}
-                          </option>
-                        ))}
-                      </select>
+            {topRemaining > 0 ? (
+              <form onSubmit={handleClaim} className="space-y-3">
+                <div className="grid grid-cols-2 gap-3">
+                  {!currentStaff && (
+                    <>
+                      <div>
+                        <label htmlFor="claim-bldg" className="mb-1 block text-xs font-semibold text-slate-700">
+                          Your Building (1–30)
+                        </label>
+                        <select
+                          id="claim-bldg"
+                          value={claimBuilding}
+                          onChange={(e) => setClaimBuilding(Number(e.target.value))}
+                          className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold"
+                        >
+                          {Array.from({ length: 30 }, (_, i) => i + 1).map((n) => (
+                            <option key={n} value={n} disabled={n === topAlert.buildingNo}>
+                              Building #{n}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label htmlFor="claim-staff" className="mb-1 block text-xs font-semibold text-slate-700">
+                          Your Name
+                        </label>
+                        <input
+                          id="claim-staff"
+                          type="text"
+                          required
+                          value={claimStaff}
+                          onChange={(e) => setClaimStaff(e.target.value)}
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                        />
+                      </div>
+                    </>
+                  )}
+                  <div>
+                    <label htmlFor="claim-qty" className="mb-1 block text-xs font-semibold text-slate-700">
+                      Supply Qty (Max {topRemaining} {topAlert.unit})
+                    </label>
+                    <input
+                      id="claim-qty"
+                      type="number"
+                      min={1}
+                      max={topRemaining}
+                      required
+                      value={effectiveClaimQty}
+                      onChange={(e) => setClaimQty(Number(e.target.value))}
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="claim-eta" className="mb-1 block text-xs font-semibold text-slate-700">
+                      ETA (Minutes)
+                    </label>
+                    <div className="flex gap-1.5">
+                      {[5, 10, 15].map((mins) => (
+                        <button
+                          key={mins}
+                          type="button"
+                          onClick={() => setEtaMinutes(mins)}
+                          className={`flex-1 rounded-xl border py-2 text-xs font-extrabold ${
+                            etaMinutes === mins
+                              ? 'border-[#240436] bg-[#240436] text-[#FBBF24]'
+                              : 'border-slate-300 bg-white text-slate-700'
+                          }`}
+                        >
+                          {mins}m
+                        </button>
+                      ))}
                     </div>
-                    <div>
-                      <label htmlFor="claim-staff" className="mb-1 block text-xs font-semibold text-slate-700">
-                        Your Name
-                      </label>
-                      <input
-                        id="claim-staff"
-                        type="text"
-                        required
-                        value={claimStaff}
-                        onChange={(e) => setClaimStaff(e.target.value)}
-                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                      />
-                    </div>
-                  </>
-                )}
-                <div>
-                  <label htmlFor="claim-qty" className="mb-1 block text-xs font-semibold text-slate-700">
-                    Supply Qty ({topAlert.unit})
-                  </label>
-                  <input
-                    id="claim-qty"
-                    type="number"
-                    min={1}
-                    max={topAlert.remainingQty}
-                    required
-                    value={effectiveClaimQty}
-                    onChange={(e) => setClaimQty(Number(e.target.value))}
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-bold"
-                  />
+                  </div>
                 </div>
-                <div>
-                  <label htmlFor="claim-eta" className="mb-1 block text-xs font-semibold text-slate-700">
-                    ETA (Minutes)
-                  </label>
-                  <input
-                    id="claim-eta"
-                    type="number"
-                    min={1}
-                    max={60}
-                    required
-                    value={etaMinutes}
-                    onChange={(e) => setEtaMinutes(Number(e.target.value))}
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-bold"
-                  />
-                </div>
-              </div>
 
-              <button
-                type="submit"
-                disabled={submitting}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 py-4 text-sm font-extrabold text-white shadow-lg transition hover:bg-emerald-700"
-              >
-                <Truck className="h-5 w-5" />
-                MAIN DE RAHA HOON (I AM SUPPLYING)
-              </button>
-            </form>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 py-4 text-sm font-extrabold text-white shadow-lg transition hover:bg-emerald-700"
+                >
+                  <Truck className="h-5 w-5" />
+                  MAIN DE RAHA HOON (I WILL SUPPLY)
+                </button>
+              </form>
+            ) : (
+              <div className="rounded-xl bg-red-50 p-3 text-center text-xs font-bold text-red-800">
+                ⚠️ Supplier ETA is overdue! Please check your transit status or release claim if stuck.
+              </div>
+            )}
           </div>
         </div>
       )}

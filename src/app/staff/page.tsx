@@ -1,11 +1,12 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
   BellRing,
   Building2,
+  Camera,
   CheckCircle2,
   ClipboardCheck,
   Clock,
@@ -13,9 +14,12 @@ import {
   Lock,
   LogOut,
   MapPin,
+  Mic,
   Navigation,
   PauseCircle,
   ShieldCheck,
+  Square,
+  Trash2,
   Truck,
   Users,
   Volume2,
@@ -27,7 +31,17 @@ import { useFaithFood } from '@/context/FaithFoodContext';
 import { DAYS_OF_WEEK, getSaudiTimeInfo, haversineMeters, MEAL_TYPES } from '@/lib/seedData';
 import { emergencySiren } from '@/lib/audioSiren';
 import { upsertStaffLocationSupabase } from '@/lib/supabase';
-import { AlertUrgency, DayOfWeek, MealType, ShortageItemEntry, StaffMember } from '@/types/faithfood';
+import { ClaimCountdownBadge } from '@/components/ClaimCountdownBadge';
+import {
+  getActiveClaims,
+  getAlertClaimedQty,
+  getAlertRemainingQty,
+  getAlertTotalQty,
+  isAlertDelivered,
+} from '@/lib/alertUtils';
+import { getEffectiveHajjMode, isBuildingAwayToday } from '@/lib/analyticsUtils';
+import { computeRoleEtaMinutes, getGoogleMapsNavUrl } from '@/lib/gpsUtils';
+import { AlertUrgency, DayOfWeek, EmergencyAlert, LeftoverReason, MealType, ShortageItemEntry, StaffMember } from '@/types/faithfood';
 
 const STAFF_SESSION_KEY = 'ffi_staff_session_id_v1';
 
@@ -53,15 +67,30 @@ export default function StaffFieldAppPage() {
   const [audioUnlocked, setAudioUnlocked] = useState(false);
   const [sirenTesting, setSirenTesting] = useState(false);
 
-  // GPS + Closing Stock (Live Duty & GPS Sharing ON by default)
+  // GPS + 30-Second Zero-Typing Meal Closing (Pax)
   const [gpsSharing, setGpsSharing] = useState(true);
   const [demoGpsSim, setDemoGpsSim] = useState(false);
-  const [closingDispatched, setClosingDispatched] = useState<number>(65);
-  const [closingLeftover, setClosingLeftover] = useState<number>(3);
+  const [closingLeftoverPax, setClosingLeftoverPax] = useState<number>(0);
+  const [closingReason, setClosingReason] = useState<LeftoverReason | ''>('');
+  const [closingPhotoUrl, setClosingPhotoUrl] = useState<string>('');
+  const [kitchenPaxMap, setKitchenPaxMap] = useState<Record<number, number>>({});
 
   // Claim inputs
   const [claimQtyMap, setClaimQtyMap] = useState<Record<string, number>>({});
   const [claimEtaMap, setClaimEtaMap] = useState<Record<string, number>>({});
+
+  // 5-Second Urgent Voice Note
+  const [voiceRecording, setVoiceRecording] = useState(false);
+  const [voiceNoteData, setVoiceNoteData] = useState<string | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Duplicate Alert Guard Modal
+  const [duplicateConflict, setDuplicateConflict] = useState<{
+    existing: EmergencyAlert;
+    pendingAlert: EmergencyAlert;
+    minsAgo: number;
+  } | null>(null);
 
   useEffect(() => {
     Promise.resolve().then(() => {
@@ -82,7 +111,7 @@ export default function StaffFieldAppPage() {
 
   const myBuilding = loggedInStaff?.assignedBuilding || 4;
 
-  // Real browser navigator.geolocation.watchPosition (non-Admin staff only)
+  // Battery-safe GPS broadcast with indoor drift filter (>60m) & 15m / 25s throttle (non-Admin only)
   useEffect(() => {
     if (
       !loggedInStaff ||
@@ -92,16 +121,51 @@ export default function StaffFieldAppPage() {
       !('geolocation' in navigator)
     )
       return;
-    let lastPush = 0;
+
+    let lastPushMs = 0;
+    let lastLat: number | null = null;
+    let lastLng: number | null = null;
+
+    const readBatteryPct = async (): Promise<number> => {
+      try {
+        const nav = navigator as unknown as {
+          getBattery?: () => Promise<{ level: number }>;
+        };
+        if (nav.getBattery) {
+          const bat = await nav.getBattery();
+          return Math.round(bat.level * 100);
+        }
+      } catch {
+        // ignore if unsupported
+      }
+      return loggedInStaff.batteryPct ?? 95;
+    };
+
     const watchId = navigator.geolocation.watchPosition(
-      (pos) => {
+      async (pos) => {
+        // Indoor concrete drift filter: discard noisy readings > 60m accuracy
+        const accuracy = Math.round(pos.coords.accuracy || 0);
+        if (accuracy > 60) return;
+
         const now = Date.now();
-        if (now - lastPush < 10000) return;
-        lastPush = now;
         const lat = pos.coords.latitude;
         const lng = pos.coords.longitude;
+        const movedMeters =
+          lastLat !== null && lastLng !== null
+            ? haversineMeters(lastLat, lastLng, lat, lng)
+            : 999;
+
+        // Only push if moved >= 15m OR >= 25s heartbeat elapsed
+        if (movedMeters < 15 && now - lastPushMs < 25000) return;
+
+        lastPushMs = now;
+        lastLat = lat;
+        lastLng = lng;
+
+        const batteryPct = await readBatteryPct();
         const normX = Math.abs(Math.round((lng * 1000) % 80)) + 10;
         const normY = Math.abs(Math.round((lat * 1000) % 80)) + 10;
+
         dispatchAction({
           type: 'UPDATE_STAFF_LOCATION',
           staffId: loggedInStaff.id,
@@ -111,6 +175,8 @@ export default function StaffFieldAppPage() {
           lng,
           isOnlineDuty: true,
           assignedBuilding: myBuilding,
+          batteryPct,
+          accuracyMeters: accuracy,
         });
         upsertStaffLocationSupabase({
           ...loggedInStaff,
@@ -120,6 +186,8 @@ export default function StaffFieldAppPage() {
           mapY: normY,
           isOnlineDuty: true,
           assignedBuilding: myBuilding,
+          batteryPct,
+          accuracyMeters: accuracy,
           lastSeen: 'Live • Just now',
         });
       },
@@ -290,6 +358,81 @@ export default function StaffFieldAppPage() {
 
   const selectedEntries = Object.values(selectedItems);
 
+  const stopVoiceRecording = () => {
+    if (recordTimerRef.current) {
+      clearTimeout(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    }
+    setVoiceRecording(false);
+  };
+
+  const startVoiceRecording = async () => {
+    if (voiceRecording) {
+      stopVoiceRecording();
+      return;
+    }
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      showNotice('Voice recording is not supported in this browser.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : undefined;
+      const recorder = new MediaRecorder(stream, {
+        ...(mimeType ? { mimeType } : {}),
+        audioBitsPerSecond: 24000,
+      });
+      const chunks: Blob[] = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunks.push(ev.data);
+      };
+      recorder.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(chunks, { type: mimeType || 'audio/webm' });
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          if (typeof reader.result === 'string') {
+            setVoiceNoteData(reader.result);
+          }
+        };
+        reader.readAsDataURL(blob);
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setVoiceRecording(true);
+      recordTimerRef.current = setTimeout(() => {
+        if (recorder.state !== 'inactive') recorder.stop();
+        setVoiceRecording(false);
+      }, 5000);
+    } catch {
+      showNotice('Microphone permission denied or unavailable.');
+    }
+  };
+
+  const dispatchNewAlert = async (alertObj: EmergencyAlert) => {
+    const res = await dispatchAction({
+      type: 'TRIGGER_ALERT',
+      alert: alertObj,
+    });
+
+    if (res.ok) {
+      setSelectedItems({});
+      setPlatesCount(0);
+      setVoiceNoteData(null);
+      setDuplicateConflict(null);
+      showNotice(
+        res.offlineQueued
+          ? 'Offline Queued — Alarm will broadcast automatically when internet returns!'
+          : `LOUD EMERGENCY ALARM SENT TO ALL 30 BUILDINGS & ADMIN!`
+      );
+    }
+  };
+
   const handleSendEmergencyAlarm = async (e: React.FormEvent) => {
     e.preventDefault();
     await emergencySiren.unlockAndArm();
@@ -328,39 +471,53 @@ export default function StaffFieldAppPage() {
       });
     }
 
-    const res = await dispatchAction({
-      type: 'TRIGGER_ALERT',
-      alert: {
-        id: `ALT-${Date.now().toString().slice(-5)}`,
-        buildingNo: myBuilding,
-        requesterStaffId: loggedInStaff.id,
-        requesterBuilding: myBuilding,
-        requesterLat: reqLat,
-        requesterLng: reqLng,
-        dayOfWeek: selectedDay,
-        mealType: selectedMeal,
-        itemName: summaryText,
-        shortageQty: primary.qty,
-        unit: primary.unit,
-        platesCount: platesCount > 0 ? platesCount : undefined,
-        items: itemsPayload,
-        remainingQty: primary.qty,
-        urgency,
-        status: 'Unclaimed',
-        triggeredBy: `${loggedInStaff.name} (Bldg #${myBuilding})`,
-        triggeredAt: new Date().toISOString(),
-      },
+    const newAlert: EmergencyAlert = {
+      id: `ALT-${Date.now().toString().slice(-5)}`,
+      buildingNo: myBuilding,
+      requesterStaffId: loggedInStaff.id,
+      requesterName: loggedInStaff.name,
+      requesterBuilding: myBuilding,
+      requesterLat: reqLat,
+      requesterLng: reqLng,
+      dayOfWeek: selectedDay,
+      mealType: selectedMeal,
+      itemName: summaryText,
+      shortageQty: primary.qty,
+      totalQuantity: primary.qty,
+      unit: primary.unit,
+      platesCount: platesCount > 0 ? platesCount : undefined,
+      items: itemsPayload,
+      claimedQuantity: 0,
+      remainingQty: primary.qty,
+      claims: [],
+      voiceNoteData: voiceNoteData || undefined,
+      urgency,
+      status: 'UNCLAIMED',
+      triggeredBy: `${loggedInStaff.name} (Bldg #${myBuilding})`,
+      triggeredAt: new Date().toISOString(),
+    };
+
+    // Duplicate Alert Guard: active alert for same building + item within last 10 mins
+    const tenMinsAgo = Date.now() - 10 * 60 * 1000;
+    const duplicate = state.alerts.find((a) => {
+      if (isAlertDelivered(a.status)) return false;
+      if ((a.requesterBuilding ?? a.buildingNo) !== myBuilding) return false;
+      const createdMs = new Date(a.triggeredAt).getTime();
+      if (createdMs < tenMinsAgo) return false;
+      const aNorm = a.itemName.toLowerCase();
+      return itemsPayload.some((it) => aNorm.includes(it.name.toLowerCase())) || aNorm === summaryText.toLowerCase();
     });
 
-    if (res.ok) {
-      setSelectedItems({});
-      setPlatesCount(0);
-      showNotice(
-        res.offlineQueued
-          ? 'Offline Queued — Alarm will broadcast automatically when internet returns!'
-          : `LOUD EMERGENCY ALARM SENT TO ALL 30 BUILDINGS & ADMIN!`
+    if (duplicate) {
+      const minsAgo = Math.max(
+        1,
+        Math.round((Date.now() - new Date(duplicate.triggeredAt).getTime()) / 60000)
       );
+      setDuplicateConflict({ existing: duplicate, pendingAlert: newAlert, minsAgo });
+      return;
     }
+
+    await dispatchNewAlert(newAlert);
   };
 
   return (
@@ -380,15 +537,65 @@ export default function StaffFieldAppPage() {
         </button>
       )}
 
-      {/* 5-Day Mina Pause Banner */}
-      {state.minaPauseActive && (
-        <div className="mb-4 flex items-center gap-3 rounded-2xl border-2 border-[#F39C12] bg-amber-50 p-4 text-[#240436] shadow">
-          <PauseCircle className="h-6 w-6 shrink-0 text-[#D97706]" />
-          <p className="text-xs font-extrabold">
-            Mina, Muzdalifah &amp; Arafat 5-Day Mode ACTIVE — Azizia dispatches paused by Admin.
-          </p>
-        </div>
-      )}
+      {/* 5-Day Hajj Pause Banner + Madinah/Ziyarat Building Away Toggle */}
+      {(() => {
+        const todayStr = new Date().toISOString().slice(0, 10);
+        const hajjMode = getEffectiveHajjMode(state, todayStr);
+        const myBldgObj = state.buildings.find((b) => b.buildingNo === myBuilding);
+        const bldgAway = myBldgObj ? isBuildingAwayToday(myBldgObj, todayStr) : false;
+        const stayBackPax = hajjMode.stayBackByBuilding[myBuilding] ?? 0;
+
+        return (
+          <div className="mb-4 space-y-2.5">
+            {hajjMode.active && (
+              <div className="flex items-center gap-3 rounded-2xl border-2 border-[#FBBF24] bg-[#240436] p-4 text-[#FBBF24] shadow-lg">
+                <PauseCircle className="h-6 w-6 shrink-0 text-[#FBBF24]" />
+                <div>
+                  <p className="text-xs font-extrabold uppercase tracking-wide">
+                    5-Day Hajj Mode ACTIVE ({hajjMode.resumePct}% Dispatch)
+                  </p>
+                  <p className="mt-0.5 text-[11px] font-semibold text-amber-100">
+                    {hajjMode.resumePct === 0
+                      ? `Azizia normal dispatches paused. Building #${myBuilding} Stay-Back Override: ${stayBackPax} Pax.`
+                      : `Nafar-e-Awwal / Sani Ramp-Up at ${hajjMode.resumePct}% active headcount.`}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            <div className="glass-card flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-2.5">
+              <span className="text-xs font-extrabold text-[#240436]">
+                Building #{String(myBuilding).padStart(2, '0')} Status:{' '}
+                <span className={bldgAway ? 'text-amber-700' : 'text-emerald-700'}>
+                  {bldgAway ? 'Away — Madinah / Ziyarat (0 Pax)' : 'Active in Azizia'}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={async () => {
+                  await dispatchAction({
+                    type: 'TOGGLE_BUILDING_AWAY',
+                    buildingNo: myBuilding,
+                    awayMadinah: !bldgAway,
+                  });
+                  showNotice(
+                    !bldgAway
+                      ? `Building #${myBuilding} marked Away — Madinah / Ziyarat (0 Pax)`
+                      : `Building #${myBuilding} marked Active in Azizia`
+                  );
+                }}
+                className={`rounded-xl px-3 py-1.5 text-[11px] font-extrabold transition ${
+                  bldgAway
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-amber-100 text-amber-950 border border-amber-300'
+                }`}
+              >
+                {bldgAway ? 'Mark Active in Azizia' : 'Away — Madinah / Ziyarat'}
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Calm Inline Confirmation Card for Requester's Own Alerts (Sender Exclusion) */}
       {myPendingAlerts.map((myAlt) => (
@@ -692,6 +899,40 @@ export default function StaffFieldAppPage() {
           </div>
         </div>
 
+        {/* Optional 5-Second Urgent Voice Note */}
+        <div className="rounded-2xl border border-[#E8DEC8] bg-[#F4EFE6]/70 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-extrabold text-[#240436]">
+              Optional 5-Second Urgent Voice Note
+            </span>
+            <button
+              type="button"
+              onClick={startVoiceRecording}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-extrabold shadow transition ${
+                voiceRecording
+                  ? 'animate-pulse bg-red-600 text-white'
+                  : 'bg-[#240436] text-[#FBBF24] hover:bg-[#3B0A54]'
+              }`}
+            >
+              {voiceRecording ? <Square className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
+              {voiceRecording ? 'Recording (Auto-stops 5s)...' : 'Hold / Tap to Record 5s Voice Note'}
+            </button>
+          </div>
+          {voiceNoteData && (
+            <div className="mt-2 flex items-center gap-2">
+              <audio controls src={voiceNoteData} className="h-8 flex-1" />
+              <button
+                type="button"
+                onClick={() => setVoiceNoteData(null)}
+                aria-label="Remove voice note"
+                className="rounded-lg bg-rose-100 p-1.5 text-rose-700 hover:bg-rose-200"
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+        </div>
+
         <button
           type="submit"
           className="emergency-pulse inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-red-600 px-5 py-4 text-sm font-extrabold text-white shadow-xl hover:bg-red-700"
@@ -701,13 +942,53 @@ export default function StaffFieldAppPage() {
         </button>
       </form>
 
-      {/* ACTIVE ALERTS ("MAIN DE RAHA HOON" + "RECEIVED / RESOLVED") */}
+      {/* Duplicate Alert Guard Inline Warning Modal */}
+      {duplicateConflict && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-md rounded-3xl border-2 border-amber-400 bg-white p-5 shadow-2xl">
+            <div className="flex items-center gap-2 text-amber-700">
+              <AlertTriangle className="h-6 w-6 shrink-0" />
+              <h3 className="font-serif-display text-base font-extrabold text-[#240436]">
+                Duplicate Shortage Request Detected
+              </h3>
+            </div>
+            <p className="mt-2 text-xs font-semibold text-slate-700">
+              Building #{myBuilding} already requested{' '}
+              <strong>{duplicateConflict.existing.itemName}</strong>{' '}
+              {duplicateConflict.minsAgo}{' '}
+              mins ago (
+              {duplicateConflict.existing.claimedByStaff
+                ? `Being supplied by ${duplicateConflict.existing.claimedByStaff}`
+                : 'Currently Unclaimed'}
+              ). Do you still want to send an additional request?
+            </p>
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setDuplicateConflict(null)}
+                className="flex-1 rounded-xl border border-slate-300 bg-slate-100 py-2.5 text-xs font-extrabold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => dispatchNewAlert(duplicateConflict.pendingAlert)}
+                className="flex-1 rounded-xl bg-red-600 py-2.5 text-xs font-extrabold text-white hover:bg-red-700"
+              >
+                Proceed Anyway
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ACTIVE ALERTS ("MAIN DE RAHA HOON" + "KHANA MIL GAYA") */}
       <div className="mb-6 space-y-3">
         <h2 className="font-serif-display text-lg font-extrabold text-[#240436]">
-          Live 30-Building Shortage Board ({state.alerts.filter((a) => a.status !== 'Delivered').length})
+          Live 30-Building Shortage Board ({state.alerts.filter((a) => !isAlertDelivered(a.status)).length})
         </h2>
         {state.alerts
-          .filter((a) => a.status !== 'Delivered')
+          .filter((a) => !isAlertDelivered(a.status))
           .map((alert) => {
             const isMyBuildingRequest =
               alert.requesterStaffId === loggedInStaff.id ||
@@ -719,12 +1000,19 @@ export default function StaffFieldAppPage() {
               targetLat !== undefined && targetLng !== undefined
                 ? haversineMeters(loggedInStaff.lat, loggedInStaff.lng, targetLat, targetLng)
                 : null;
+            const totalQty = getAlertTotalQty(alert);
+            const claimedQty = getAlertClaimedQty(alert);
+            const remainingQty = getAlertRemainingQty(alert);
+            const activeClaims = getActiveClaims(alert);
+            const myActiveClaim = activeClaims.find(
+              (c) => c.staff_id === loggedInStaff.id && c.status === 'IN_TRANSIT'
+            );
 
             return (
               <div
                 key={alert.id}
                 className={`glass-card rounded-2xl border-l-4 p-4 ${
-                  alert.status === 'Unclaimed' ? 'border-l-red-600 bg-red-50/40' : 'border-l-emerald-600'
+                  remainingQty > 0 ? 'border-l-red-600 bg-red-50/40' : 'border-l-emerald-600'
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -747,82 +1035,120 @@ export default function StaffFieldAppPage() {
                     {alert.status.toUpperCase()}
                   </span>
                 </div>
-                <p className="mt-2 rounded-xl bg-[#240436] px-3 py-2 text-sm font-extrabold text-[#FBBF24]">
-                  NEEDED: {alert.itemName} • Building {alert.buildingNo} ({alert.dayOfWeek || selectedDay}{' '}
-                  {alert.mealType})
-                </p>
+
+                {/* Immutable Request Banner */}
+                <div className="mt-2 rounded-xl bg-[#240436] px-3 py-2.5 text-[#FBBF24]">
+                  <p className="text-sm font-extrabold">
+                    URGENT: {alert.itemName} — Building {alert.buildingNo} ({alert.dayOfWeek || selectedDay}{' '}
+                    {alert.mealType})
+                  </p>
+                  <p className="mt-0.5 text-xs font-bold text-amber-200">
+                    {claimedQty} / {totalQty} Claimed • {remainingQty} {alert.unit} Still Needed
+                  </p>
+                  {alert.voiceNoteData && (
+                    <div className="mt-2 rounded-lg bg-white/10 p-2">
+                      <p className="mb-1 flex items-center gap-1 text-[10px] font-bold text-[#FBBF24]">
+                        <Mic className="h-3 w-3" />
+                        Supervisor 5s Voice Note:
+                      </p>
+                      <audio controls src={alert.voiceNoteData} className="h-8 w-full" />
+                    </div>
+                  )}
+                </div>
 
                 {!isMyBuildingRequest && targetLat !== undefined && targetLng !== undefined && (
                   <a
-                    href={`https://www.google.com/maps/dir/?api=1&destination=${targetLat},${targetLng}`}
+                    href={getGoogleMapsNavUrl(targetLat, targetLng, loggedInStaff.role)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="mt-2 inline-flex items-center gap-1.5 rounded-xl bg-[#F4EFE6] px-3 py-1.5 text-xs font-extrabold text-[#240436] hover:bg-[#FBBF24]"
                   >
                     <Navigation className="h-3.5 w-3.5 text-[#D97706]" />
-                    Navigate to Requester (Google Maps)
+                    Open Google Maps Navigation (
+                    {distMeters !== null
+                      ? `~${computeRoleEtaMinutes(distMeters, loggedInStaff.role)} min ${
+                          loggedInStaff.role === 'Building Supervisor' ? 'walk' : 'drive'
+                        }`
+                      : loggedInStaff.role === 'Building Supervisor'
+                      ? 'Walk'
+                      : 'Drive'}
+                    )
                   </a>
                 )}
 
-                {alert.claimedByStaff && (
-                  <p className="mt-1.5 rounded-xl bg-emerald-100 px-3 py-2 text-xs font-extrabold text-emerald-900">
-                    Claimed by {alert.claimedByStaff} (Building {alert.claimedByBuilding}) — Reaching Building{' '}
-                    {alert.buildingNo} in {alert.etaMinutes} mins
-                  </p>
-                )}
+                {/* Active Claims with 1s Live Countdown & 1-Tap Release Claim */}
+                {activeClaims.map((claim) => (
+                  <ClaimCountdownBadge
+                    key={claim.claim_id}
+                    claim={claim}
+                    unit={alert.unit}
+                    canRelease={claim.staff_id === loggedInStaff.id || claim.staff_building === myBuilding}
+                    onRelease={(claimId) => {
+                      dispatchAction({
+                        type: 'RELEASE_CLAIM',
+                        alertId: alert.id,
+                        claimId,
+                      });
+                      showNotice('Claim released — nearby staff have been re-alerted!');
+                    }}
+                  />
+                ))}
 
-                {alert.status === 'Unclaimed' && !isMyBuildingRequest && (
+                {/* Partial Claim Form ("MAIN DE RAHA HOON") */}
+                {remainingQty > 0 && !isMyBuildingRequest && !myActiveClaim && (
                   <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl bg-[#F4EFE6] p-2.5">
                     <input
                       type="number"
                       min={1}
+                      max={remainingQty}
                       aria-label="Supply quantity"
-                      value={claimQtyMap[alert.id] ?? alert.remainingQty}
+                      value={claimQtyMap[alert.id] ?? remainingQty}
                       onChange={(e) =>
                         setClaimQtyMap({ ...claimQtyMap, [alert.id]: Number(e.target.value) })
                       }
                       className="w-20 rounded-lg border border-[#E8DEC8] bg-white px-2 py-1.5 text-xs font-bold"
                     />
                     <span className="text-xs font-semibold text-[#531274]">{alert.unit} • ETA</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={60}
+                    <select
                       aria-label="ETA minutes"
                       value={claimEtaMap[alert.id] ?? 5}
                       onChange={(e) =>
                         setClaimEtaMap({ ...claimEtaMap, [alert.id]: Number(e.target.value) })
                       }
-                      className="w-16 rounded-lg border border-[#E8DEC8] bg-white px-2 py-1.5 text-xs font-bold"
-                    />
-                    <span className="text-xs font-semibold text-[#531274]">min</span>
+                      className="rounded-lg border border-[#E8DEC8] bg-white px-2 py-1.5 text-xs font-bold"
+                    >
+                      <option value={5}>5 min</option>
+                      <option value={10}>10 min</option>
+                      <option value={15}>15 min</option>
+                    </select>
                     <button
                       type="button"
                       onClick={() => {
-                        const cQty = claimQtyMap[alert.id] ?? alert.remainingQty;
+                        const cQty = claimQtyMap[alert.id] ?? remainingQty;
                         const cEta = claimEtaMap[alert.id] ?? 5;
                         emergencySiren.stop();
                         dispatchAction({
                           type: 'CLAIM_ALERT',
                           alertId: alert.id,
+                          claimedByStaffId: loggedInStaff.id,
                           claimedByBuilding: myBuilding,
                           claimedByStaff: loggedInStaff.name,
                           claimedByPhone: loggedInStaff.phone,
                           claimedByRole: loggedInStaff.role,
-                          claimedQty: Math.min(cQty, alert.remainingQty),
+                          claimedQty: Math.max(1, Math.min(cQty, remainingQty)),
                           etaMinutes: cEta,
                         });
-                        showNotice(`Claimed by ${loggedInStaff.name} (Building ${myBuilding}) — ETA ${cEta} mins`);
+                        showNotice(`Claimed ${Math.min(cQty, remainingQty)} ${alert.unit} — ETA ${cEta} mins`);
                       }}
                       className="ml-auto inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white shadow hover:bg-emerald-700"
                     >
                       <Truck className="h-4 w-4" />
-                      MAIN DE RAHA HOON (I AM SUPPLYING)
+                      MAIN DE RAHA HOON (I WILL SUPPLY)
                     </button>
                   </div>
                 )}
 
-                {isMyBuildingRequest && alert.status !== 'Delivered' && (
+                {isMyBuildingRequest && !isAlertDelivered(alert.status) && (
                   <button
                     type="button"
                     onClick={() => {
@@ -830,14 +1156,14 @@ export default function StaffFieldAppPage() {
                       dispatchAction({
                         type: 'UPDATE_ALERT_STATUS',
                         alertId: alert.id,
-                        status: 'Delivered',
+                        status: 'DELIVERED',
                       });
-                      showNotice(`Building #${myBuilding} marked alert as RECEIVED / RESOLVED!`);
+                      showNotice(`Building #${myBuilding} confirmed: Khana Mil Gaya! Inventory synced.`);
                     }}
-                    className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#240436] px-4 py-2.5 text-xs font-extrabold text-[#FBBF24]"
+                    className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-extrabold text-white shadow hover:bg-emerald-700"
                   >
                     <CheckCircle2 className="h-4 w-4" />
-                    RECEIVED / RESOLVED (STOP ALARM)
+                    ✓ Khana Mil Gaya (Confirm Received)
                   </button>
                 )}
               </div>
@@ -845,64 +1171,269 @@ export default function StaffFieldAppPage() {
           })}
       </div>
 
-      {/* Quick Meal Closing Leftover Entry */}
-      <form
-        onSubmit={async (e) => {
-          e.preventDefault();
-          const b = state.buildings.find((x) => x.buildingNo === myBuilding);
-          await dispatchAction({
-            type: 'UPSERT_INVENTORY',
-            record: {
-              buildingNo: myBuilding,
-              mealType: selectedMeal,
-              date: new Date().toISOString().slice(0, 10),
-              activeHajjis: b?.activeHajjis || 160,
-              dispatchedQty: closingDispatched,
-              emergencyInQty: 0,
-              emergencyOutQty: 0,
-              leftoverWastageQty: closingLeftover,
-              unit: 'kg',
-            },
-          });
-          showNotice(`Logged ${selectedMeal} closing leftover for Building #${myBuilding}!`);
-        }}
-        className="glass-card space-y-3 rounded-3xl p-5"
-      >
-        <div className="flex items-center gap-2 text-[#240436]">
-          <ClipboardCheck className="h-5 w-5 text-[#D97706]" />
-          <h2 className="font-serif-display text-lg font-extrabold">
-            Meal Closing Leftover Entry (Bldg #{String(myBuilding).padStart(2, '0')})
-          </h2>
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label className="mb-1 block text-[11px] font-bold text-[#531274]">Dispatched (kg)</label>
-            <input
-              type="number"
-              min={0}
-              value={closingDispatched}
-              onChange={(e) => setClosingDispatched(Number(e.target.value))}
-              className="w-full rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-bold"
-            />
+      {/* Central Kitchen 1-Tap Dispatch (Shown to Central Kitchen Head) */}
+      {loggedInStaff.role === 'Central Kitchen Head' && (
+        <div className="glass-card mb-6 space-y-3 rounded-3xl border-2 border-[#F39C12]/40 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-serif-display text-lg font-extrabold text-[#240436]">
+                Central Kitchen 1-Tap Dispatch ({selectedMeal})
+              </h2>
+              <p className="text-[11px] font-semibold text-[#531274]">
+                Pre-filled by Active Hajji Headcount (Pax) • Tap ✓ Dispatch in 1 tap
+              </p>
+            </div>
           </div>
-          <div>
-            <label className="mb-1 block text-[11px] font-bold text-[#531274]">Leftover (kg)</label>
-            <input
-              type="number"
-              min={0}
-              value={closingLeftover}
-              onChange={(e) => setClosingLeftover(Number(e.target.value))}
-              className="w-full rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-bold"
-            />
+          <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+            {state.buildings.map((b) => {
+              const todayStr = new Date().toISOString().slice(0, 10);
+              const inv = state.inventory.find(
+                (r) => r.buildingNo === b.buildingNo && r.mealType === selectedMeal && r.date === todayStr
+              );
+              const pax = kitchenPaxMap[b.buildingNo] ?? inv?.dispatchedQty ?? b.activeHajjis;
+              const isDispatched = Boolean(inv?.dispatchedAt);
+              return (
+                <div
+                  key={b.buildingNo}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E8DEC8] bg-white p-2.5"
+                >
+                  <div>
+                    <p className="text-xs font-extrabold text-[#240436]">
+                      Bldg #{String(b.buildingNo).padStart(2, '0')} ({b.activeHajjis} Hajjis)
+                    </p>
+                    <p className="text-[11px] font-bold text-[#531274]">{pax} Pax</p>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {[-5, 5, 10].map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() =>
+                          setKitchenPaxMap({ ...kitchenPaxMap, [b.buildingNo]: Math.max(0, pax + d) })
+                        }
+                        className="rounded-lg bg-[#F4EFE6] px-2 py-1 text-[11px] font-extrabold text-[#240436]"
+                      >
+                        {d > 0 ? `+${d}` : d}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await dispatchAction({
+                          type: 'DISPATCH_KITCHEN_PAX',
+                          buildingNo: b.buildingNo,
+                          mealType: selectedMeal,
+                          pax,
+                          dispatchedBy: loggedInStaff.name,
+                        });
+                        showNotice(`Dispatched ${pax} Pax (${selectedMeal}) to Building #${b.buildingNo}`);
+                      }}
+                      className={`ml-1 rounded-xl px-3 py-1.5 text-[11px] font-extrabold ${
+                        isDispatched
+                          ? 'bg-emerald-100 text-emerald-900'
+                          : 'bg-[#240436] text-[#FBBF24]'
+                      }`}
+                    >
+                      {isDispatched ? '✓ Dispatched' : '✓ Dispatch'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
-        <button
-          type="submit"
-          className="w-full rounded-xl bg-[#240436] py-2.5 text-xs font-extrabold text-[#FBBF24] hover:bg-[#3B0A54]"
-        >
-          Submit Meal Closing Leftover
-        </button>
-      </form>
+      )}
+
+      {/* 30-Second Zero-Typing Meal Closing Leftover Entry */}
+      {(() => {
+        const myBldgObj = state.buildings.find((x) => x.buildingNo === myBuilding);
+        const todayStr = new Date().toISOString().slice(0, 10);
+        const existingInv = state.inventory.find(
+          (r) => r.buildingNo === myBuilding && r.mealType === selectedMeal && r.date === todayStr
+        );
+        const activeHeadcount = myBldgObj?.activeHajjis || 160;
+        const dispatchedPax = existingInv?.dispatchedQty ?? activeHeadcount;
+        const needsReason = dispatchedPax > 0 && closingLeftoverPax > dispatchedPax * 0.1;
+
+        const handlePhotoSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+          const file = e.target.files?.[0];
+          if (!file) return;
+          const img = new Image();
+          const url = URL.createObjectURL(file);
+          img.onload = () => {
+            const maxW = 640;
+            const scale = Math.min(1, maxW / img.width);
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.round(img.width * scale);
+            canvas.height = Math.round(img.height * scale);
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+              let dataUrl = canvas.toDataURL('image/jpeg', 0.65);
+              if (dataUrl.length > 150000) {
+                dataUrl = canvas.toDataURL('image/jpeg', 0.45);
+              }
+              setClosingPhotoUrl(dataUrl);
+            }
+            URL.revokeObjectURL(url);
+          };
+          img.src = url;
+        };
+
+        return (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              await dispatchAction({
+                type: 'UPSERT_INVENTORY',
+                record: {
+                  buildingNo: myBuilding,
+                  mealType: selectedMeal,
+                  date: todayStr,
+                  activeHajjis: activeHeadcount,
+                  dispatchedQty: dispatchedPax,
+                  emergencyInQty: existingInv?.emergencyInQty ?? 0,
+                  emergencyOutQty: existingInv?.emergencyOutQty ?? 0,
+                  leftoverWastageQty: closingLeftoverPax,
+                  unit: 'Pax',
+                  leftoverReason: needsReason && closingReason ? closingReason : undefined,
+                  leftoverPhotoUrl: closingPhotoUrl || undefined,
+                },
+              });
+              showNotice(`Logged ${selectedMeal} closing (${closingLeftoverPax} Pax leftover) for Bldg #${myBuilding}!`);
+            }}
+            className="glass-card space-y-3.5 rounded-3xl p-5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[#240436]">
+                <ClipboardCheck className="h-5 w-5 text-[#D97706]" />
+                <h2 className="font-serif-display text-lg font-extrabold">
+                  30-Sec Meal Closing (Bldg #{String(myBuilding).padStart(2, '0')})
+                </h2>
+              </div>
+              <span className="rounded-full bg-[#F4EFE6] px-2.5 py-1 text-[11px] font-extrabold text-[#3B0A54]">
+                Dispatched: {dispatchedPax} Pax
+              </span>
+            </div>
+
+            {/* Step 1: Visual Quick Leftover Buttons */}
+            <div className="space-y-2">
+              <p className="text-xs font-extrabold text-[#531274]">
+                1. Kitna Khana Bacha? (Selected: <span className="text-[#240436]">{closingLeftoverPax} Pax</span>)
+              </p>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClosingLeftoverPax(0);
+                    setClosingReason('');
+                  }}
+                  className={`rounded-xl border px-3 py-2.5 text-xs font-extrabold transition ${
+                    closingLeftoverPax === 0
+                      ? 'border-emerald-600 bg-emerald-600 text-white'
+                      : 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                  }`}
+                >
+                  🟢 Sab Khatam (0 Pax)
+                </button>
+                <div className="flex items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 p-1.5">
+                  <span className="px-1 text-[10px] font-extrabold text-amber-950">🟡 Thoda</span>
+                  {[5, 10, 15].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => setClosingLeftoverPax(n)}
+                      className={`flex-1 rounded-lg py-1.5 text-[11px] font-extrabold ${
+                        closingLeftoverPax === n ? 'bg-amber-600 text-white' : 'bg-white text-amber-950'
+                      }`}
+                    >
+                      +{n}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-1 rounded-xl border border-rose-300 bg-rose-50 p-1.5">
+                  <span className="px-1 text-[10px] font-extrabold text-rose-950">🔴 Zyada</span>
+                  {[20, 30, 50].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => setClosingLeftoverPax(n)}
+                      className={`flex-1 rounded-lg py-1.5 text-[11px] font-extrabold ${
+                        closingLeftoverPax === n ? 'bg-rose-600 text-white' : 'bg-white text-rose-950'
+                      }`}
+                    >
+                      +{n}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Step 2: 1-Tap Reason Pill if Leftover > 10% */}
+            {needsReason && (
+              <div className="space-y-1.5 rounded-2xl border border-amber-300 bg-amber-50/70 p-3">
+                <p className="text-[11px] font-extrabold text-amber-950">
+                  2. Leftover &gt; 10% — Reason chunein (1-Tap):
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      'Hajji Haram mein the',
+                      'Late Delivery',
+                      'Taste/Spice Issue',
+                      'Kitchen se zyada aaya',
+                    ] as const
+                  ).map((reason) => (
+                    <button
+                      key={reason}
+                      type="button"
+                      onClick={() => setClosingReason(reason)}
+                      className={`rounded-full px-3 py-1.5 text-[11px] font-extrabold transition ${
+                        closingReason === reason
+                          ? 'bg-[#240436] text-[#FBBF24]'
+                          : 'bg-white text-[#240436] border border-[#E8DEC8]'
+                      }`}
+                    >
+                      {reason}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Step 3: Optional 1-Tap Compressed Photo Proof */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#E8DEC8] bg-[#F4EFE6] px-3 py-2 text-xs font-extrabold text-[#240436] hover:bg-[#FBBF24]">
+                <Camera className="h-4 w-4 text-[#D97706]" />
+                {closingPhotoUrl ? '✓ Photo Attached (Retake)' : 'Optional Photo Proof (<120 KB)'}
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  onChange={handlePhotoSelect}
+                  className="hidden"
+                />
+              </label>
+              {closingPhotoUrl && (
+                <button
+                  type="button"
+                  onClick={() => setClosingPhotoUrl('')}
+                  className="text-xs font-bold text-rose-700 hover:underline"
+                >
+                  Remove Photo
+                </button>
+              )}
+            </div>
+
+            <button
+              type="submit"
+              className="w-full rounded-xl bg-[#240436] py-3 text-xs font-extrabold text-[#FBBF24] hover:bg-[#3B0A54]"
+            >
+              ✓ Submit {selectedMeal} Closing ({closingLeftoverPax} Pax Leftover)
+            </button>
+          </form>
+        );
+      })()}
 
       <div className="mt-6 flex justify-between text-xs font-bold text-[#3B0A54]">
         <Link href="/" className="hover:underline">

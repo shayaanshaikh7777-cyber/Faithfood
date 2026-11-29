@@ -1,15 +1,24 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { readServerState, writeServerState } from '@/lib/serverStore';
-import { fetchSupabaseState, pushSupabaseState } from '@/lib/supabase';
+import { fetchSupabaseState, pushSupabaseState, upsertEmergencyAlertSupabase, upsertHajjiReviewsSupabase } from '@/lib/supabase';
 import { INITIAL_STATE } from '@/lib/seedData';
 import {
+  getActiveClaims,
+  getAlertClaimedQty,
+  getAlertTotalQty,
+  isAlertDelivered,
+} from '@/lib/alertUtils';
+import {
+  AlertClaim,
   AlertStatus,
   CmsConfig,
   EmergencyAlert,
   FaithFoodState,
+  HajjModeConfig,
   HajjiReview,
   InventoryRecord,
   MealType,
+  PaxRatios,
   ReviewGrade,
   ReviewLanguage,
   StaffMember,
@@ -33,6 +42,7 @@ type ActionPayload =
   | {
       type: 'CLAIM_ALERT';
       alertId: string;
+      claimedByStaffId?: string;
       claimedByBuilding: number;
       claimedByStaff: string;
       claimedByPhone?: string;
@@ -40,6 +50,7 @@ type ActionPayload =
       claimedQty: number;
       etaMinutes: number;
     }
+  | { type: 'RELEASE_CLAIM'; alertId: string; claimId: string }
   | {
       type: 'ASSIGN_ALERT';
       alertId: string;
@@ -48,6 +59,14 @@ type ActionPayload =
     }
   | { type: 'UPDATE_ALERT_STATUS'; alertId: string; status: AlertStatus }
   | { type: 'UPSERT_INVENTORY'; record: InventoryRecord }
+  | { type: 'UPDATE_PAX_RATIOS'; paxRatios: PaxRatios }
+  | {
+      type: 'DISPATCH_KITCHEN_PAX';
+      buildingNo: number;
+      mealType: MealType;
+      pax: number;
+      dispatchedBy?: string;
+    }
   | {
       type: 'SUBMIT_REVIEW_BATCH';
       coverId: string;
@@ -75,9 +94,26 @@ type ActionPayload =
       lng?: number;
       isOnlineDuty?: boolean;
       assignedBuilding?: number;
+      batteryPct?: number;
+      accuracyMeters?: number;
     }
   | { type: 'UPDATE_BUILDING_COORDS'; buildingNo: number; lat: number; lng: number }
   | { type: 'TOGGLE_MINA_PAUSE'; active: boolean }
+  | { type: 'UPDATE_HAJJ_MODE'; hajjMode: HajjModeConfig }
+  | {
+      type: 'TOGGLE_BUILDING_AWAY';
+      buildingNo: number;
+      awayMadinah: boolean;
+      awayStartDate?: string;
+      awayEndDate?: string;
+    }
+  | {
+      type: 'TOGGLE_COVER_AWAY';
+      coverId: string;
+      awayMadinah: boolean;
+      arrivalDate?: string;
+      departureDate?: string;
+    }
   | {
       type: 'UPDATE_COVER_PACKAGE';
       coverId: string;
@@ -97,43 +133,162 @@ function applyAction(state: FaithFoodState, action: ActionPayload): { state: Fai
     case 'UPDATE_MENU':
       return { state: { ...state, menu: action.menu } };
 
-    case 'TRIGGER_ALERT':
+    case 'TRIGGER_ALERT': {
+      if (state.alerts.some((a) => a.id === action.alert.id)) {
+        return { state };
+      }
       return { state: { ...state, alerts: [action.alert, ...state.alerts] } };
+    }
 
     case 'CLAIM_ALERT': {
       const targetAlert = state.alerts.find((a) => a.id === action.alertId);
       if (!targetAlert) {
         return { state, error: 'Alert not found.' };
       }
-      // Optimistic lock: prevent race condition where two staff claim the same alert
-      if (targetAlert.status !== 'Unclaimed') {
+      if (isAlertDelivered(targetAlert.status)) {
+        return { state, error: 'This alert has already been delivered.' };
+      }
+
+      const totalQty = getAlertTotalQty(targetAlert);
+      const currentClaimed = getAlertClaimedQty(targetAlert);
+      const remainingBefore = Math.max(0, totalQty - currentClaimed);
+      if (remainingBefore <= 0 || targetAlert.status === 'FULLY_CLAIMED') {
         return {
           state,
-          error: `Already claimed by ${targetAlert.claimedByStaff || 'another staff member'}!`,
+          error: `Already fully claimed (${currentClaimed}/${totalQty})!`,
         };
       }
 
+      const qtyToClaim = Math.max(1, Math.min(action.claimedQty, remainingBefore));
       const claimedAt = new Date().toISOString();
+      const newClaim: AlertClaim = {
+        claim_id: `CLM-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5)}`,
+        staff_id: action.claimedByStaffId || `BLDG-${action.claimedByBuilding}`,
+        staff_name: action.claimedByStaff,
+        staff_phone: action.claimedByPhone || '',
+        staff_building: action.claimedByBuilding,
+        qty: qtyToClaim,
+        eta_minutes: action.etaMinutes,
+        claimed_at: claimedAt,
+        status: 'IN_TRANSIT',
+      };
+
       const alerts = state.alerts.map((a) => {
         if (a.id !== action.alertId) return a;
-        const remaining = Math.max(0, a.remainingQty - action.claimedQty);
+        const existingClaims = getActiveClaims(a).length > 0 || (a.claims && a.claims.length > 0)
+          ? [...(a.claims || getActiveClaims(a))]
+          : [];
+        const updatedClaims = [...existingClaims, newClaim];
+        const newClaimedQty = updatedClaims
+          .filter((c) => c.status !== 'RELEASED')
+          .reduce((sum, c) => sum + c.qty, 0);
+        const newRemaining = Math.max(0, totalQty - newClaimedQty);
+        const nextStatus: AlertStatus = newRemaining <= 0 ? 'FULLY_CLAIMED' : 'PARTIALLY_CLAIMED';
+
         return {
           ...a,
+          totalQuantity: totalQty,
+          claimedQuantity: newClaimedQty,
+          claims: updatedClaims,
           claimedByBuilding: action.claimedByBuilding,
           claimedByStaff: action.claimedByStaff,
           claimedByPhone: action.claimedByPhone,
           claimedByRole: action.claimedByRole,
-          claimedQty: (a.claimedQty || 0) + action.claimedQty,
-          remainingQty: remaining,
+          claimedQty: newClaimedQty,
+          remainingQty: newRemaining,
           etaMinutes: action.etaMinutes,
           claimedAt,
-          status: 'Claimed' as AlertStatus,
+          status: nextStatus,
         };
       });
 
-      // Auto-update Emergency Transfers In (+) and Out (-) in inventory ledger
+      return { state: { ...state, alerts } };
+    }
+
+    case 'RELEASE_CLAIM': {
+      const targetAlert = state.alerts.find((a) => a.id === action.alertId);
+      if (!targetAlert) {
+        return { state, error: 'Alert not found.' };
+      }
+      if (isAlertDelivered(targetAlert.status)) {
+        return { state, error: 'Alert already delivered.' };
+      }
+
+      const totalQty = getAlertTotalQty(targetAlert);
+      const alerts = state.alerts.map((a) => {
+        if (a.id !== action.alertId) return a;
+        const baseClaims = a.claims && a.claims.length > 0 ? a.claims : getActiveClaims(a);
+        const updatedClaims = baseClaims.map((c) =>
+          c.claim_id === action.claimId ? { ...c, status: 'RELEASED' as const } : c
+        );
+        const active = updatedClaims.filter((c) => c.status !== 'RELEASED');
+        const newClaimedQty = active.reduce((sum, c) => sum + c.qty, 0);
+        const newRemaining = Math.max(0, totalQty - newClaimedQty);
+        const nextStatus: AlertStatus =
+          newClaimedQty <= 0 ? 'UNCLAIMED' : newRemaining <= 0 ? 'FULLY_CLAIMED' : 'PARTIALLY_CLAIMED';
+        const latest = active[active.length - 1];
+
+        return {
+          ...a,
+          totalQuantity: totalQty,
+          claimedQuantity: newClaimedQty,
+          claims: updatedClaims,
+          remainingQty: newRemaining,
+          claimedQty: newClaimedQty,
+          claimedByStaff: latest?.staff_name,
+          claimedByBuilding: latest?.staff_building,
+          claimedByPhone: latest?.staff_phone,
+          etaMinutes: latest?.eta_minutes,
+          claimedAt: latest?.claimed_at,
+          status: nextStatus,
+        };
+      });
+
+      return { state: { ...state, alerts } };
+    }
+
+    case 'ASSIGN_ALERT': {
+      const alerts = state.alerts.map((a) =>
+        a.id === action.alertId
+          ? {
+              ...a,
+              assignedStaffId: action.staffId,
+              assignedStaffName: action.staffName,
+              status: (a.status === 'UNCLAIMED' || a.status === 'Unclaimed' ? 'Assigned' : a.status) as AlertStatus,
+            }
+          : a
+      );
+      const staff = state.staff.map((s) =>
+        s.id === action.staffId
+          ? { ...s, status: 'Delivering Shortage' as const }
+          : s
+      );
+      return { state: { ...state, alerts, staff } };
+    }
+
+    case 'UPDATE_ALERT_STATUS': {
+      const targetAlert = state.alerts.find((a) => a.id === action.alertId);
+      const markingDelivered = isAlertDelivered(action.status);
+      const wasAlreadyDelivered = targetAlert ? isAlertDelivered(targetAlert.status) : false;
+      const deliveredAt = markingDelivered ? new Date().toISOString() : undefined;
+
+      const alerts = state.alerts.map((a) => {
+        if (a.id !== action.alertId) return a;
+        const updatedClaims =
+          markingDelivered && a.claims
+            ? a.claims.map((c) => (c.status === 'IN_TRANSIT' ? { ...c, status: 'DELIVERED' as const } : c))
+            : a.claims;
+        return {
+          ...a,
+          status: markingDelivered ? ('DELIVERED' as AlertStatus) : action.status,
+          claims: updatedClaims,
+          deliveredAt: deliveredAt ?? a.deliveredAt,
+        };
+      });
+
+      // 2-Way Inventory Sync on Delivery Confirmation
       let inventory = [...state.inventory];
-      if (targetAlert) {
+      if (targetAlert && markingDelivered && !wasAlreadyDelivered) {
         const today = new Date().toISOString().slice(0, 10);
         const upsertTransfer = (bldgNo: number, deltaIn: number, deltaOut: number) => {
           const idx = inventory.findIndex(
@@ -157,46 +312,28 @@ function applyAction(state: FaithFoodState, action: ActionPayload): { state: Fai
                 emergencyInQty: deltaIn,
                 emergencyOutQty: deltaOut,
                 leftoverWastageQty: 2,
-                unit: 'kg',
+                unit: targetAlert.unit || 'pcs',
               },
               ...inventory,
             ];
           }
         };
-        upsertTransfer(targetAlert.buildingNo, action.claimedQty, 0);
-        upsertTransfer(action.claimedByBuilding, 0, action.claimedQty);
+
+        const activeClaims = getActiveClaims(targetAlert);
+        if (activeClaims.length > 0) {
+          for (const claim of activeClaims) {
+            upsertTransfer(targetAlert.buildingNo, claim.qty, 0);
+            if (claim.staff_building) {
+              upsertTransfer(claim.staff_building, 0, claim.qty);
+            }
+          }
+        } else if (targetAlert.claimedByBuilding && targetAlert.claimedQty) {
+          upsertTransfer(targetAlert.buildingNo, targetAlert.claimedQty, 0);
+          upsertTransfer(targetAlert.claimedByBuilding, 0, targetAlert.claimedQty);
+        }
       }
 
       return { state: { ...state, alerts, inventory } };
-    }
-
-    case 'ASSIGN_ALERT': {
-      const alerts = state.alerts.map((a) =>
-        a.id === action.alertId
-          ? {
-              ...a,
-              assignedStaffId: action.staffId,
-              assignedStaffName: action.staffName,
-              status: (a.status === 'Unclaimed' || a.status === 'Claimed' ? 'Assigned' : a.status) as AlertStatus,
-            }
-          : a
-      );
-      const staff = state.staff.map((s) =>
-        s.id === action.staffId
-          ? { ...s, status: 'Delivering Shortage' as const }
-          : s
-      );
-      return { state: { ...state, alerts, staff } };
-    }
-
-    case 'UPDATE_ALERT_STATUS': {
-      const deliveredAt = action.status === 'Delivered' ? new Date().toISOString() : undefined;
-      const alerts = state.alerts.map((a) =>
-        a.id === action.alertId
-          ? { ...a, status: action.status, deliveredAt: deliveredAt ?? a.deliveredAt }
-          : a
-      );
-      return { state: { ...state, alerts } };
     }
 
     case 'UPSERT_INVENTORY': {
@@ -208,9 +345,54 @@ function applyAction(state: FaithFoodState, action: ActionPayload): { state: Fai
       );
       const inventory = [...state.inventory];
       if (idx >= 0) {
-        inventory[idx] = action.record;
+        inventory[idx] = {
+          ...inventory[idx],
+          ...action.record,
+          emergencyInQty: action.record.emergencyInQty || inventory[idx].emergencyInQty,
+          emergencyOutQty: action.record.emergencyOutQty || inventory[idx].emergencyOutQty,
+        };
       } else {
         inventory.unshift(action.record);
+      }
+      return { state: { ...state, inventory } };
+    }
+
+    case 'UPDATE_PAX_RATIOS':
+      return { state: { ...state, paxRatios: action.paxRatios } };
+
+    case 'DISPATCH_KITCHEN_PAX': {
+      const today = new Date().toISOString().slice(0, 10);
+      const idx = state.inventory.findIndex(
+        (r) =>
+          r.buildingNo === action.buildingNo &&
+          r.mealType === action.mealType &&
+          r.date === today
+      );
+      const inventory = [...state.inventory];
+      const nowIso = new Date().toISOString();
+      if (idx >= 0) {
+        inventory[idx] = {
+          ...inventory[idx],
+          dispatchedQty: action.pax,
+          unit: 'Pax',
+          dispatchedAt: nowIso,
+          dispatchedBy: action.dispatchedBy,
+        };
+      } else {
+        const b = state.buildings.find((x) => x.buildingNo === action.buildingNo);
+        inventory.unshift({
+          buildingNo: action.buildingNo,
+          mealType: action.mealType,
+          date: today,
+          activeHajjis: b?.activeHajjis || 160,
+          dispatchedQty: action.pax,
+          emergencyInQty: 0,
+          emergencyOutQty: 0,
+          leftoverWastageQty: 0,
+          unit: 'Pax',
+          dispatchedAt: nowIso,
+          dispatchedBy: action.dispatchedBy,
+        });
       }
       return { state: { ...state, inventory } };
     }
@@ -297,7 +479,10 @@ function applyAction(state: FaithFoodState, action: ActionPayload): { state: Fai
               lng: action.lng ?? s.lng,
               isOnlineDuty: action.isOnlineDuty ?? s.isOnlineDuty ?? true,
               assignedBuilding: action.assignedBuilding ?? s.assignedBuilding,
+              batteryPct: action.batteryPct ?? s.batteryPct,
+              accuracyMeters: action.accuracyMeters ?? s.accuracyMeters,
               lastSeen: action.isOnlineDuty === false ? 'Offline' : 'Live • Just now',
+              updatedAt: new Date().toISOString(),
             }
           : s
       );
@@ -314,7 +499,56 @@ function applyAction(state: FaithFoodState, action: ActionPayload): { state: Fai
     }
 
     case 'TOGGLE_MINA_PAUSE':
-      return { state: { ...state, minaPauseActive: action.active } };
+      return {
+        state: {
+          ...state,
+          minaPauseActive: action.active,
+          hajjMode: {
+            active: action.active,
+            startDate: state.hajjMode?.startDate,
+            endDate: state.hajjMode?.endDate,
+            resumePct: action.active ? 0 : 100,
+            stayBackByBuilding: state.hajjMode?.stayBackByBuilding ?? {},
+          },
+        },
+      };
+
+    case 'UPDATE_HAJJ_MODE':
+      return {
+        state: {
+          ...state,
+          hajjMode: action.hajjMode,
+          minaPauseActive: action.hajjMode.active && action.hajjMode.resumePct < 100,
+        },
+      };
+
+    case 'TOGGLE_BUILDING_AWAY': {
+      const buildings = state.buildings.map((b) =>
+        b.buildingNo === action.buildingNo
+          ? {
+              ...b,
+              awayMadinah: action.awayMadinah,
+              awayStartDate: action.awayStartDate,
+              awayEndDate: action.awayEndDate,
+            }
+          : b
+      );
+      return { state: { ...state, buildings } };
+    }
+
+    case 'TOGGLE_COVER_AWAY': {
+      const coverPackages = state.coverPackages.map((c) =>
+        c.coverId === action.coverId
+          ? {
+              ...c,
+              awayMadinah: action.awayMadinah,
+              arrivalDate: action.arrivalDate ?? c.arrivalDate,
+              departureDate: action.departureDate ?? c.departureDate,
+            }
+          : c
+      );
+      return { state: { ...state, coverPackages } };
+    }
 
     case 'UPDATE_COVER_PACKAGE': {
       const coverPackages = state.coverPackages.map((c) =>
@@ -383,6 +617,32 @@ export async function POST(req: NextRequest) {
     }
     const saved = writeServerState(res.state);
     await pushSupabaseState(saved);
+
+    // Sync emergency_alerts table row for real-time postgres_changes
+    if (
+      body.type === 'TRIGGER_ALERT' ||
+      body.type === 'CLAIM_ALERT' ||
+      body.type === 'RELEASE_CLAIM' ||
+      body.type === 'ASSIGN_ALERT' ||
+      body.type === 'UPDATE_ALERT_STATUS'
+    ) {
+      const alertId = body.type === 'TRIGGER_ALERT' ? body.alert.id : body.alertId;
+      const updatedAlert = saved.alerts.find((a) => a.id === alertId);
+      if (updatedAlert) {
+        await upsertEmergencyAlertSupabase(updatedAlert);
+      }
+    }
+
+    if (body.type === 'SUBMIT_REVIEW_BATCH') {
+      const normalized = body.coverId.trim().toUpperCase();
+      const inserted = saved.reviews.filter(
+        (r) => r.coverId.trim().toUpperCase() === normalized && r.mealType === body.mealType
+      );
+      if (inserted.length > 0) {
+        await upsertHajjiReviewsSupabase(inserted);
+      }
+    }
+
     return NextResponse.json(saved);
   } catch (err) {
     return NextResponse.json(

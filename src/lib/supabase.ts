@@ -1,5 +1,5 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { CmsConfig, FaithFoodState, StaffMember, WeeklyMenu } from '@/types/faithfood';
+import { CmsConfig, EmergencyAlert, FaithFoodState, HajjiReview, StaffMember, WeeklyMenu } from '@/types/faithfood';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
@@ -106,6 +106,7 @@ export async function upsertStaffLocationSupabase(member: StaffMember): Promise<
       role: member.role,
       phone: member.phone,
       active: member.isOnlineDuty ?? member.active,
+      is_active: member.isOnlineDuty ?? member.active,
       assignment: member.assignment,
       assigned_building: member.assignedBuilding ?? null,
       status: member.status,
@@ -114,9 +115,85 @@ export async function upsertStaffLocationSupabase(member: StaffMember): Promise<
       map_x: member.mapX,
       map_y: member.mapY,
       battery_pct: member.batteryPct,
+      battery_level: member.batteryPct,
+      accuracy_meters: member.accuracyMeters ?? null,
       last_seen: member.lastSeen,
       updated_at: new Date().toISOString(),
     });
+  } catch {
+    // ignore network errors
+  }
+}
+
+export async function upsertEmergencyAlertSupabase(alert: EmergencyAlert): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client) return;
+  try {
+    await client.from('emergency_alerts').upsert({
+      id: alert.id,
+      building_no: alert.buildingNo,
+      requester_staff_id: alert.requesterStaffId ?? null,
+      requester_name: alert.requesterName ?? alert.triggeredBy ?? null,
+      requester_building: alert.requesterBuilding ?? alert.buildingNo,
+      requester_lat: alert.requesterLat ?? null,
+      requester_lng: alert.requesterLng ?? null,
+      day_of_week: alert.dayOfWeek ?? null,
+      day_name: alert.dayOfWeek ?? null,
+      meal_type: alert.mealType,
+      item_name: alert.itemName,
+      shortage_qty: alert.shortageQty,
+      total_quantity: alert.totalQuantity ?? alert.shortageQty,
+      unit: alert.unit,
+      plates_count: alert.platesCount ?? null,
+      items: alert.items ?? null,
+      remaining_qty: alert.remainingQty,
+      claimed_quantity: alert.claimedQuantity ?? alert.claimedQty ?? 0,
+      claims: alert.claims ?? [],
+      voice_note_data: alert.voiceNoteData ?? null,
+      urgency: alert.urgency,
+      status: alert.status,
+      triggered_by: alert.triggeredBy,
+      triggered_at: alert.triggeredAt,
+      created_at: alert.triggeredAt,
+      claimed_by_building: alert.claimedByBuilding ?? null,
+      claimed_by_staff: alert.claimedByStaff ?? null,
+      claimed_by_phone: alert.claimedByPhone ?? null,
+      claimed_by_role: alert.claimedByRole ?? null,
+      claimed_qty: alert.claimedQty ?? null,
+      eta_minutes: alert.etaMinutes ?? null,
+      claimed_at: alert.claimedAt ?? null,
+      delivered_at: alert.deliveredAt ?? null,
+      assigned_staff_id: alert.assignedStaffId ?? null,
+      assigned_staff_name: alert.assignedStaffName ?? null,
+    }, { onConflict: 'id' });
+  } catch {
+    // ignore network errors
+  }
+}
+
+export async function upsertHajjiReviewsSupabase(reviews: HajjiReview[]): Promise<void> {
+  const client = getSupabaseClient();
+  if (!client || reviews.length === 0) return;
+  try {
+    await client.from('hajji_reviews').upsert(
+      reviews.map((r) => ({
+        id: r.id,
+        cover_id: r.coverId,
+        building_no: r.buildingNo,
+        person_name: r.personName,
+        person_index: r.personIndex,
+        total_persons_in_cover: r.totalPersonsInCover,
+        grade: r.grade,
+        description: r.description,
+        language: r.language,
+        supervisor_code: r.supervisorCode ?? null,
+        meal_type: r.mealType,
+        pinned: Boolean(r.pinned),
+        hidden: Boolean(r.hidden),
+        created_at: r.createdAt,
+      })),
+      { onConflict: 'id' }
+    );
   } catch {
     // ignore network errors
   }

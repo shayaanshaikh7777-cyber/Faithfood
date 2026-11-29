@@ -19,11 +19,11 @@ import {
   LogOut,
   MapPin,
   MessageCircle,
+  Mic,
   Moon,
   Package,
   PackageCheck,
   PauseCircle,
-  Phone,
   Pin,
   PlayCircle,
   Plus,
@@ -41,17 +41,44 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { AdminLiveGpsMap } from '@/components/AdminLiveGpsMap';
+import { ClaimCountdownBadge } from '@/components/ClaimCountdownBadge';
 import { SupervisorQrCards } from '@/components/SupervisorQrCards';
+import {
+  getActiveClaims,
+  getAlertClaimedQty,
+  getAlertRemainingQty,
+  getAlertTotalQty,
+  isAlertDelivered,
+  isAlertUnclaimed,
+} from '@/lib/alertUtils';
 import { useFaithFood } from '@/context/FaithFoodContext';
 import { useCmsConfig } from '@/hooks/useCmsConfig';
 import {
   DAYS_OF_WEEK,
+  DEFAULT_PAX_RATIOS,
   getCurrentMealType,
   haversineMeters,
   MEAL_TYPES,
   QUICK_SHORTAGE_ITEMS,
 } from '@/lib/seedData';
+import {
+  computeBuildingLedger,
+  LedgerTimeframe,
+} from '@/lib/inventoryUtils';
+import {
+  computeTomorrowIndentRows,
+  generateKitchenWhatsAppSlip,
+  getEffectiveActiveHajjis,
+  getEffectiveHajjMode,
+  getTomorrowDayName,
+  isBuildingAwayToday,
+} from '@/lib/analyticsUtils';
 import { generateWhatsAppDailyReport } from '@/lib/whatsappReport';
+import {
+  compileDailyExecutiveReport,
+  formatExecutiveWhatsAppReport,
+  generateExecutiveCsv,
+} from '@/lib/dailyReportUtils';
 import { emergencySiren } from '@/lib/audioSiren';
 import {
   AlertStatus,
@@ -66,7 +93,7 @@ import {
   WeeklyMenu,
 } from '@/types/faithfood';
 
-type AdminTab = 'cms' | 'emergency' | 'inventory' | 'analytics' | 'gps' | 'staff' | 'reviews';
+type AdminTab = 'cms' | 'emergency' | 'inventory' | 'analytics' | 'gps' | 'staff' | 'reviews' | 'reports';
 
 const ADMIN_PIN = process.env.NEXT_PUBLIC_ADMIN_PIN || '7860';
 const SESSION_KEY = 'ffi_admin_authenticated_v1';
@@ -80,6 +107,7 @@ const TAB_QUERY_MAP: Record<AdminTab, string> = {
   gps: 'gps',
   staff: 'staff',
   reviews: 'reviews',
+  reports: 'reports',
 };
 
 function parseTabFromQueryOrStorage(): AdminTab {
@@ -117,38 +145,34 @@ function DeliveryCountdownTimer({
     return () => clearInterval(id);
   }, []);
 
-  if (status === 'Delivered') {
+  if (isAlertDelivered(status)) {
     const endMs = deliveredAt ? new Date(deliveredAt).getTime() : nowMs;
-    const totalMins = Math.max(
-      1,
-      Math.round((endMs - new Date(triggeredAt).getTime()) / 60000)
-    );
+    const totalSec = Math.max(1, Math.round((endMs - new Date(triggeredAt).getTime()) / 1000));
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
     return (
       <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-900">
-        ✓ Delivered in {totalMins} mins
+        ✓ Delivered in {mins}m {secs}s
       </span>
     );
   }
 
   if (nowMs === 0) return <span className="text-[11px] text-slate-500">...</span>;
 
-  if (status === 'Unclaimed') {
+  if (isAlertUnclaimed(status)) {
     const elapsedSec = Math.max(0, Math.floor((nowMs - new Date(triggeredAt).getTime()) / 1000));
-    const remainingSec = 120 - elapsedSec;
-    if (remainingSec <= 0) {
+    if (elapsedSec >= 20) {
       return (
         <span className="inline-flex items-center gap-1 rounded-full bg-red-700 px-2.5 py-0.5 text-[10px] font-extrabold text-white animate-pulse">
           <Clock className="h-3 w-3" />
-          ESCALATED (+{Math.abs(remainingSec)}s)
+          WAVE 2 ALL-STAFF ({elapsedSec}s)
         </span>
       );
     }
-    const mm = String(Math.floor(remainingSec / 60)).padStart(2, '0');
-    const ss = String(remainingSec % 60).padStart(2, '0');
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-950">
+      <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-900">
         <Clock className="h-3 w-3" />
-        Escalates in {mm}:{ss}
+        WAVE 1 NEAREST ({20 - elapsedSec}s to Wave 2)
       </span>
     );
   }
@@ -241,15 +265,23 @@ export default function MasterAdminPage() {
   const [alertUnit, setAlertUnit] = useState('pcs');
   const [alertUrgency, setAlertUrgency] = useState<AlertUrgency>('Critical');
 
-  // Tab 3: Inventory State
+  // Tab 3: Person-First Inventory & Shortage/Alarm Ledger State
   const [ledgerMealFilter, setLedgerMealFilter] = useState<'Breakfast' | 'Lunch' | 'Dinner'>('Lunch');
-  const [invBuilding, setInvBuilding] = useState(1);
-  const [invMeal, setInvMeal] = useState<MealType>('Lunch');
-  const [invDispatched, setInvDispatched] = useState(65);
-  const [invWastage, setInvWastage] = useState(2);
+  const [ledgerTimeframe, setLedgerTimeframe] = useState<LedgerTimeframe>('MEAL');
+  const [showShortageOnly, setShowShortageOnly] = useState(false);
+  const [showKitchenDispatch, setShowKitchenDispatch] = useState(false);
+  const [kitchenPaxAdjust, setKitchenPaxAdjust] = useState<Record<number, number>>({});
+  const [alarmDrawerBuilding, setAlarmDrawerBuilding] = useState<number | null>(null);
+  const [paxRatiosDraft, setPaxRatiosDraft] = useState(state.paxRatios ?? DEFAULT_PAX_RATIOS);
 
-  // Tab 4: Cover ID Search
+  // Tab 4: Analytics, Hajj Mode & Tomorrow's Auto-Indent
   const [coverSearch, setCoverSearch] = useState('');
+  const [indentMeal, setIndentMeal] = useState<MealType>('Lunch');
+  const [indentOverrides, setIndentOverrides] = useState<Record<number, number>>({});
+  const [showStayBackGrid, setShowStayBackGrid] = useState(false);
+  const [showBuildingAwayGrid, setShowBuildingAwayGrid] = useState(false);
+  const [kitchenSlipPreview, setKitchenSlipPreview] = useState<string | null>(null);
+  const [reportDate, setReportDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
 
   // Staff & Roles Management State
   const [staffEditId, setStaffEditId] = useState<string | null>(null);
@@ -273,7 +305,8 @@ export default function MasterAdminPage() {
         setAuthenticated(true);
       }
       setActiveTabState(parseTabFromQueryOrStorage());
-      setInvMeal(getCurrentMealType());
+      const curMeal = getCurrentMealType();
+      setLedgerMealFilter(curMeal === 'Evening Refreshment' ? 'Lunch' : curMeal);
     });
   }, []);
 
@@ -450,7 +483,9 @@ export default function MasterAdminPage() {
     URL.revokeObjectURL(url);
   };
 
-  const unclaimedAlerts = state.alerts.filter((a) => a.status === 'Unclaimed');
+  const unclaimedAlerts = state.alerts.filter(
+    (a) => isAlertUnclaimed(a.status) || a.status === 'PARTIALLY_CLAIMED'
+  );
 
   if (!authenticated) {
     return (
@@ -510,7 +545,7 @@ export default function MasterAdminPage() {
       id: 'emergency',
       label: 'Emergency Alarms & Dispatch',
       icon: <AlertTriangle className="h-4 w-4" />,
-      badge: state.alerts.filter((a) => a.status === 'Unclaimed').length,
+      badge: state.alerts.filter((a) => isAlertUnclaimed(a.status) || a.status === 'PARTIALLY_CLAIMED').length,
     },
     { id: 'cms', label: 'Website & Menu CMS', icon: <Settings className="h-4 w-4" /> },
     { id: 'inventory', label: 'Inventory & Wastage', icon: <FileSpreadsheet className="h-4 w-4" /> },
@@ -518,6 +553,7 @@ export default function MasterAdminPage() {
     { id: 'gps', label: 'Live GPS Map', icon: <MapPin className="h-4 w-4" /> },
     { id: 'staff', label: 'Staff & Roles', icon: <UserCog className="h-4 w-4" /> },
     { id: 'reviews', label: 'Reviews, QR & WhatsApp', icon: <QrCode className="h-4 w-4" /> },
+    { id: 'reports', label: 'Daily Report', icon: <FileSpreadsheet className="h-4 w-4" /> },
   ];
 
   return (
@@ -1319,19 +1355,33 @@ export default function MasterAdminPage() {
               {/* Live Request Counters & Status Filters */}
               {(() => {
                 const totalCount = state.alerts.length;
-                const unclaimedCount = state.alerts.filter((a) => a.status === 'Unclaimed').length;
-                const claimedCount = state.alerts.filter(
-                  (a) => a.status === 'Claimed' || a.status === 'Assigned' || a.status === 'In Transit'
+                const unclaimedCount = state.alerts.filter(
+                  (a) => isAlertUnclaimed(a.status) || a.status === 'PARTIALLY_CLAIMED'
                 ).length;
-                const deliveredCount = state.alerts.filter((a) => a.status === 'Delivered').length;
+                const claimedCount = state.alerts.filter(
+                  (a) =>
+                    a.status === 'PARTIALLY_CLAIMED' ||
+                    a.status === 'FULLY_CLAIMED' ||
+                    a.status === 'Claimed' ||
+                    a.status === 'Assigned' ||
+                    a.status === 'In Transit'
+                ).length;
+                const deliveredCount = state.alerts.filter((a) => isAlertDelivered(a.status)).length;
 
                 const sortedAlerts = [...state.alerts]
                   .sort((a, b) => new Date(b.triggeredAt).getTime() - new Date(a.triggeredAt).getTime())
                   .filter((a) => {
-                    if (alertStatusFilter === 'UNCLAIMED') return a.status === 'Unclaimed';
+                    if (alertStatusFilter === 'UNCLAIMED')
+                      return isAlertUnclaimed(a.status) || a.status === 'PARTIALLY_CLAIMED';
                     if (alertStatusFilter === 'CLAIMED')
-                      return a.status === 'Claimed' || a.status === 'Assigned' || a.status === 'In Transit';
-                    if (alertStatusFilter === 'DELIVERED') return a.status === 'Delivered';
+                      return (
+                        a.status === 'PARTIALLY_CLAIMED' ||
+                        a.status === 'FULLY_CLAIMED' ||
+                        a.status === 'Claimed' ||
+                        a.status === 'Assigned' ||
+                        a.status === 'In Transit'
+                      );
+                    if (alertStatusFilter === 'DELIVERED') return isAlertDelivered(a.status);
                     return true;
                   });
 
@@ -1388,15 +1438,23 @@ export default function MasterAdminPage() {
                       </button>
                     </div>
 
-                    {/* Alerts List with Supplier Details, Live Countdown & Admin Override */}
+                    {/* Alerts List with Partial Claims, Live 1s Countdowns, Voice Notes & Admin Override */}
                     <div className="space-y-3">
-                      {sortedAlerts.map((alert) => (
+                      {sortedAlerts.map((alert) => {
+                        const totalQty = getAlertTotalQty(alert);
+                        const claimedQty = getAlertClaimedQty(alert);
+                        const remainingQty = getAlertRemainingQty(alert);
+                        const activeClaims = getActiveClaims(alert);
+                        const delivered = isAlertDelivered(alert.status);
+                        const unclaimed = isAlertUnclaimed(alert.status);
+
+                        return (
                         <div
                           key={alert.id}
                           className={`glass-card rounded-2xl border-l-4 p-4 ${
-                            alert.status === 'Unclaimed'
+                            unclaimed || alert.status === 'PARTIALLY_CLAIMED'
                               ? 'border-l-red-600 bg-red-50/40'
-                              : alert.status === 'Delivered'
+                              : delivered
                               ? 'border-l-emerald-600'
                               : 'border-l-[#F39C12]'
                           }`}
@@ -1412,16 +1470,14 @@ export default function MasterAdminPage() {
                               </span>
                               <span
                                 className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${
-                                  alert.status === 'Unclaimed'
+                                  unclaimed
                                     ? 'bg-red-600 text-white'
-                                    : alert.status === 'Delivered'
+                                    : delivered
                                     ? 'bg-emerald-100 text-emerald-900'
                                     : 'bg-amber-200 text-amber-950'
                                 }`}
                               >
-                                {alert.status === 'Claimed' && alert.claimedByBuilding
-                                  ? `CLAIMED BY BLDG #${alert.claimedByBuilding}`
-                                  : alert.status.toUpperCase()}
+                                {alert.status.toUpperCase()}
                               </span>
                             </div>
                             <DeliveryCountdownTimer
@@ -1433,32 +1489,42 @@ export default function MasterAdminPage() {
                             />
                           </div>
 
-                          <p className="mt-2 rounded-xl bg-[#240436] px-3 py-2 text-sm font-extrabold text-[#FBBF24]">
-                            NEEDED: {alert.itemName} • Building {alert.buildingNo} (
-                            {alert.dayOfWeek || 'Today'} {alert.mealType})
-                          </p>
+                          <div className="mt-2 rounded-xl bg-[#240436] px-3 py-2.5 text-[#FBBF24]">
+                            <p className="text-sm font-extrabold">
+                              URGENT: {alert.itemName} — Building {alert.buildingNo} (
+                              {alert.dayOfWeek || 'Today'} {alert.mealType})
+                            </p>
+                            <p className="mt-0.5 text-xs font-bold text-amber-200">
+                              {claimedQty} / {totalQty} Claimed • {remainingQty} {alert.unit} Still Needed
+                            </p>
+                            {alert.voiceNoteData && (
+                              <div className="mt-2 rounded-lg bg-white/10 p-2">
+                                <p className="mb-1 flex items-center gap-1 text-[10px] font-bold text-[#FBBF24]">
+                                  <Mic className="h-3 w-3" />
+                                  Supervisor 5s Urgent Voice Note:
+                                </p>
+                                <audio controls src={alert.voiceNoteData} className="h-8 w-full" />
+                              </div>
+                            )}
+                          </div>
 
-                          {/* Supplier Details ("KAUN DE RAHA HAI") + 1-Tap Call */}
-                          {alert.claimedByStaff && (
-                            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-950">
-                              <span>
-                                Supplied by: <strong>{alert.claimedByStaff}</strong> (
-                                {alert.claimedByRole ? `${alert.claimedByRole} • ` : ''}Building #
-                                {alert.claimedByBuilding}
-                                {alert.claimedByPhone ? ` • ${alert.claimedByPhone}` : ''}) • ETA{' '}
-                                {alert.etaMinutes} mins
-                              </span>
-                              {alert.claimedByPhone && (
-                                <a
-                                  href={`tel:${alert.claimedByPhone}`}
-                                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-extrabold text-white"
-                                >
-                                  <Phone className="h-3 w-3" />
-                                  Call Supplier
-                                </a>
-                              )}
-                            </div>
-                          )}
+                          {/* Active Claims with 1s Countdown, Overdue Alarm Style, Call & Force Release */}
+                          {activeClaims.map((claim) => (
+                            <ClaimCountdownBadge
+                              key={claim.claim_id}
+                              claim={claim}
+                              unit={alert.unit}
+                              canRelease={!delivered}
+                              onRelease={(claimId) => {
+                                dispatchAction({
+                                  type: 'RELEASE_CLAIM',
+                                  alertId: alert.id,
+                                  claimId,
+                                });
+                                showToast(`Released claim by ${claim.staff_name} — re-ringing nearby staff!`);
+                              }}
+                            />
+                          ))}
 
                           {alert.assignedStaffName && (
                             <p className="mt-1.5 text-xs font-bold text-[#3B0A54]">
@@ -1484,45 +1550,36 @@ export default function MasterAdminPage() {
                         }}
                         className="rounded-xl border border-[#E8DEC8] bg-white px-3 py-1.5 text-xs font-bold"
                       >
-                        <option value="">Manual Appoint (Sorted Nearest Active First)...</option>
+                        <option value="">Manual Appoint (Nearest Active &amp; Free First)...</option>
                         {(() => {
                           const reqBldg = state.buildings.find((b) => b.buildingNo === alert.buildingNo);
+                          const reqLat = alert.requesterLat ?? reqBldg?.lat;
+                          const reqLng = alert.requesterLng ?? reqBldg?.lng;
                           return [...state.staff]
                             .map((s) => ({
                               ...s,
-                              dist: reqBldg
-                                ? haversineMeters(s.lat, s.lng, reqBldg.lat, reqBldg.lng)
-                                : 0,
+                              dist:
+                                reqLat !== undefined && reqLng !== undefined
+                                  ? haversineMeters(s.lat, s.lng, reqLat, reqLng)
+                                  : 0,
                             }))
                             .sort((a, b) => {
                               if (a.active !== b.active) return a.active ? -1 : 1;
+                              const aFree = a.status === 'Available';
+                              const bFree = b.status === 'Available';
+                              if (aFree !== bFree) return aFree ? -1 : 1;
                               return a.dist - b.dist;
                             })
                             .map((s) => (
                               <option key={s.id} value={s.id}>
-                                {s.name} ({s.dist}m away • {s.active ? 'Active' : 'Inactive'})
+                                {s.name} ({s.dist}m • {s.status} • {s.active ? 'Active' : 'Inactive'})
                               </option>
                             ));
                         })()}
                       </select>
 
                       <div className="ml-auto flex gap-1.5">
-                        {alert.status !== 'In Transit' && alert.status !== 'Delivered' && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              dispatchAction({
-                                type: 'UPDATE_ALERT_STATUS',
-                                alertId: alert.id,
-                                status: 'In Transit',
-                              })
-                            }
-                            className="rounded-xl bg-[#FBBF24] px-3 py-1.5 text-xs font-extrabold text-[#160222]"
-                          >
-                            Mark In Transit
-                          </button>
-                        )}
-                        {alert.status !== 'Delivered' && (
+                        {!delivered && (
                           <button
                             type="button"
                             onClick={() => {
@@ -1530,19 +1587,21 @@ export default function MasterAdminPage() {
                               dispatchAction({
                                 type: 'UPDATE_ALERT_STATUS',
                                 alertId: alert.id,
-                                status: 'Delivered',
+                                status: 'DELIVERED',
                               });
+                              showToast(`Alert ${alert.id} marked DELIVERED & inventory synced!`);
                             }}
-                            className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-extrabold text-white"
+                            className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-extrabold text-white hover:bg-emerald-700"
                           >
                             <CheckCircle2 className="h-3.5 w-3.5" />
-                            Mark Resolved
+                            ✓ Confirm Delivered &amp; Sync Stock
                           </button>
                         )}
                       </div>
                     </div>
                     </div>
-                  ))}
+                        );
+                      })}
                 </div>
               </>
                 );
@@ -1550,340 +1609,1007 @@ export default function MasterAdminPage() {
             </div>
           )}
 
-          {/* TAB 3: 30-BUILDING FOOD INVENTORY & WASTAGE LEDGER */}
-          {activeTab === 'inventory' && (
-            <div className="space-y-6">
-              <div className="glass-card flex flex-wrap items-center justify-between gap-3 rounded-3xl p-5">
-                <div>
-                  <h2 className="font-serif-display text-xl font-extrabold text-[#240436]">
-                    30-Building Food Inventory &amp; Wastage Ledger
-                  </h2>
-                  <p className="text-xs text-[#531274]">
-                    Auto-syncs Emergency Transfers (+ / -) &amp; Supervisor Meal Closing Leftover entries
-                  </p>
-                </div>
-                <div className="flex gap-1.5">
-                  {(['Breakfast', 'Lunch', 'Dinner'] as const).map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => setLedgerMealFilter(m)}
-                      className={`rounded-full px-3.5 py-1.5 text-xs font-extrabold transition ${
-                        ledgerMealFilter === m
-                          ? 'bg-[#240436] text-[#FBBF24]'
-                          : 'bg-white text-[#240436] border border-[#E8DEC8]'
-                      }`}
-                    >
-                      {m}
-                    </button>
-                  ))}
-                </div>
-              </div>
+          {/* TAB 3: PERSON-FIRST LIVE FOOD INVENTORY, WASTAGE & SHORTAGE/ALARM LEDGER */}
+          {activeTab === 'inventory' && (() => {
+            const activeRatios = state.paxRatios ?? DEFAULT_PAX_RATIOS;
+            const ledgerRows = computeBuildingLedger(
+              state.buildings,
+              state.inventory,
+              state.alerts,
+              ledgerTimeframe,
+              ledgerMealFilter,
+              activeRatios
+            );
 
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  const b = state.buildings.find((x) => x.buildingNo === invBuilding);
-                  await dispatchAction({
-                    type: 'UPSERT_INVENTORY',
-                    record: {
-                      buildingNo: invBuilding,
-                      mealType: invMeal,
-                      date: new Date().toISOString().slice(0, 10),
-                      activeHajjis: b?.activeHajjis || 160,
-                      dispatchedQty: invDispatched,
-                      emergencyInQty: 0,
-                      emergencyOutQty: 0,
-                      leftoverWastageQty: invWastage,
-                      unit: 'kg',
-                    },
-                  });
-                  showToast(`Saved inventory log for Building #${invBuilding}`);
-                }}
-                className="glass-card grid gap-3 rounded-3xl p-5 sm:grid-cols-5"
-              >
-                <select
-                  aria-label="Building"
-                  value={invBuilding}
-                  onChange={(e) => setInvBuilding(Number(e.target.value))}
-                  className="rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-bold"
-                >
-                  {state.buildings.map((b) => (
-                    <option key={b.buildingNo} value={b.buildingNo}>
-                      Bldg #{String(b.buildingNo).padStart(2, '0')}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  aria-label="Meal"
-                  value={invMeal}
-                  onChange={(e) => setInvMeal(e.target.value as MealType)}
-                  className="rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-bold"
-                >
-                  {MEAL_TYPES.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="number"
-                  placeholder="Dispatched (kg)"
-                  value={invDispatched}
-                  onChange={(e) => setInvDispatched(Number(e.target.value))}
-                  className="rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-bold"
-                />
-                <input
-                  type="number"
-                  placeholder="Wastage (kg)"
-                  value={invWastage}
-                  onChange={(e) => setInvWastage(Number(e.target.value))}
-                  className="rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-bold"
-                />
-                <button
-                  type="submit"
-                  className="rounded-xl bg-[#240436] px-4 py-2 text-xs font-extrabold text-[#FBBF24]"
-                >
-                  Save Stock Entry
-                </button>
-              </form>
+            const totalDispatchedPax = ledgerRows.reduce((s, r) => s + r.dispatchedPax, 0);
+            const shortageBuildingsCount = ledgerRows.filter((r) => r.status === 'SHORTAGE').length;
+            const totalAlarmsCount = ledgerRows.reduce((s, r) => s + r.alarmsRaisedCount, 0);
+            const topAlarmRow = [...ledgerRows].sort((a, b) => b.alarmsRaisedCount - a.alarmsRaisedCount)[0];
+            const totalLeftoverPax = ledgerRows.reduce((s, r) => s + r.leftoverPax, 0);
+            const overallWastePct =
+              totalDispatchedPax > 0 ? ((totalLeftoverPax / totalDispatchedPax) * 100).toFixed(1) : '0.0';
 
-              <div tabIndex={0} role="region" aria-label="30-Building Stock Ledger" className="table-wrapper glass-card rounded-3xl p-2">
-                <table className="text-left text-xs">
-                  <thead className="bg-[#240436] text-[#FBBF24]">
-                    <tr>
-                      <th className="px-3 py-3">Building</th>
-                      <th className="px-3 py-3">Hajjis</th>
-                      <th className="px-3 py-3">Dispatched</th>
-                      <th className="px-3 py-3">Emg. In (+)</th>
-                      <th className="px-3 py-3">Emg. Out (-)</th>
-                      <th className="px-3 py-3">Leftover / Wastage</th>
-                      <th className="px-3 py-3">Net Consumed</th>
-                      <th className="px-3 py-3">Wastage %</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E8DEC8] bg-white">
-                    {state.buildings.map((b) => {
-                      const rec = state.inventory.find(
-                        (r) => r.buildingNo === b.buildingNo && r.mealType === ledgerMealFilter
-                      );
-                      const dispatched = rec?.dispatchedQty ?? Math.round(b.activeHajjis * 0.35);
-                      const emgIn = rec?.emergencyInQty ?? 0;
-                      const emgOut = rec?.emergencyOutQty ?? 0;
-                      const leftover = rec?.leftoverWastageQty ?? ((b.buildingNo % 5) + 1);
-                      const netConsumed = Math.max(0, dispatched + emgIn - emgOut - leftover);
-                      const wastePct = dispatched > 0 ? (leftover / dispatched) * 100 : 0;
-                      const badgeCls =
-                        wastePct < 5
-                          ? 'bg-emerald-100 text-emerald-900'
-                          : wastePct <= 12
-                          ? 'bg-amber-100 text-amber-950'
-                          : 'bg-rose-100 text-rose-900';
+            const displayedRows = showShortageOnly
+              ? ledgerRows.filter((r) => r.status === 'SHORTAGE')
+              : ledgerRows;
 
-                      return (
-                        <tr key={b.buildingNo} className="hover:bg-[#FAF8F5]">
-                          <th className="px-3 py-2.5 font-extrabold text-[#240436]">
-                            Bldg #{String(b.buildingNo).padStart(2, '0')}
-                          </th>
-                          <td className="px-3 py-2.5">{b.activeHajjis}</td>
-                          <td className="px-3 py-2.5 font-bold">{dispatched} kg</td>
-                          <td className="px-3 py-2.5 font-bold text-emerald-700">+{emgIn}</td>
-                          <td className="px-3 py-2.5 font-bold text-amber-700">-{emgOut}</td>
-                          <td className="px-3 py-2.5 font-bold text-rose-700">{leftover} kg</td>
-                          <td className="px-3 py-2.5 font-extrabold text-[#240436]">{netConsumed} kg</td>
-                          <td className="px-3 py-2.5">
-                            <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${badgeCls}`}>
-                              {wastePct.toFixed(1)}%
-                            </span>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
+            const drawerRow =
+              alarmDrawerBuilding !== null
+                ? ledgerRows.find((r) => r.building.buildingNo === alarmDrawerBuilding) || null
+                : null;
 
-          {/* TAB 4: HAJJI HEADCOUNT, CONSUMPTION ANALYTICS & 5-DAY HAJJ PAUSE */}
-          {activeTab === 'analytics' && (
-            <div className="space-y-6">
-              <div className="grid gap-4 sm:grid-cols-4">
-                <div className="glass-card rounded-2xl p-4">
-                  <Users className="mb-1 h-5 w-5 text-[#3B0A54]" />
-                  <p className="text-[11px] font-bold text-[#531274]">Active Hajjis (30 Bldgs)</p>
-                  <p className="font-serif-display text-2xl font-extrabold text-[#240436]">
-                    {indentMetrics.totalHajjis.toLocaleString()}
-                  </p>
+            return (
+              <div className="space-y-6">
+                {/* Header & Timeframe / Meal Filters */}
+                <div className="glass-card flex flex-wrap items-center justify-between gap-3 rounded-3xl p-5">
+                  <div>
+                    <h2 className="font-serif-display text-xl font-extrabold text-[#240436]">
+                      Person-First Food Inventory, Wastage &amp; Alarm Ledger
+                    </h2>
+                    <p className="text-xs text-[#531274]">
+                      Auto-syncs Module 2 Alarms, Emergency Transfers (+/-), and 30-Sec Supervisor Meal Closings
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex rounded-full border border-[#E8DEC8] bg-white p-0.5">
+                      {(
+                        [
+                          { id: 'MEAL', label: "Today's Meal" },
+                          { id: 'DAY', label: 'Full Day' },
+                          { id: 'WEEK', label: 'Last 7 Days' },
+                        ] as const
+                      ).map((tf) => (
+                        <button
+                          key={tf.id}
+                          type="button"
+                          onClick={() => setLedgerTimeframe(tf.id)}
+                          className={`rounded-full px-3 py-1 text-xs font-extrabold transition ${
+                            ledgerTimeframe === tf.id
+                              ? 'bg-[#FBBF24] text-[#160222]'
+                              : 'text-[#240436]'
+                          }`}
+                        >
+                          {tf.label}
+                        </button>
+                      ))}
+                    </div>
+                    {ledgerTimeframe === 'MEAL' && (
+                      <div className="flex gap-1">
+                        {(['Breakfast', 'Lunch', 'Dinner'] as const).map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => setLedgerMealFilter(m)}
+                            className={`rounded-full px-3 py-1.5 text-xs font-extrabold transition ${
+                              ledgerMealFilter === m
+                                ? 'bg-[#240436] text-[#FBBF24]'
+                                : 'border border-[#E8DEC8] bg-white text-[#240436]'
+                            }`}
+                          >
+                            {m}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
-                <div className="glass-card rounded-2xl p-4">
-                  <Calculator className="mb-1 h-5 w-5 text-[#D97706]" />
-                  <p className="text-[11px] font-bold text-[#531274]">Per-Person Consumption Avg</p>
-                  <p className="font-serif-display text-lg font-extrabold text-[#240436]">
-                    3.2 Rotis/Hajji • {((indentMetrics.perHeadGrams / 1000) * 100).toFixed(1)} kg/100
-                  </p>
-                </div>
-                <div className="glass-card rounded-2xl border-2 border-[#F39C12] p-4">
-                  <PackageCheck className="mb-1 h-5 w-5 text-emerald-600" />
-                  <p className="text-[11px] font-bold text-[#531274]">Wastage Rate</p>
-                  <p className="font-serif-display text-2xl font-extrabold text-emerald-700">
-                    {indentMetrics.wastagePct}%
-                  </p>
-                </div>
-                <div className="glass-card flex flex-col justify-between rounded-2xl p-4">
-                  <p className="text-[11px] font-bold text-[#531274]">5-Day Mina/Arafat Switch</p>
+
+                {/* Top 4 Live KPI Cards */}
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div className="glass-card rounded-2xl p-4">
+                    <p className="text-[11px] font-bold text-[#531274]">Total Dispatched (Pax)</p>
+                    <p className="font-serif-display text-2xl font-extrabold text-[#240436]">
+                      {totalDispatchedPax.toLocaleString()} Pax
+                    </p>
+                  </div>
                   <button
                     type="button"
-                    onClick={() =>
-                      dispatchAction({ type: 'TOGGLE_MINA_PAUSE', active: !state.minaPauseActive })
-                    }
-                    className={`mt-2 inline-flex items-center justify-center gap-1 rounded-xl px-3 py-2 text-xs font-extrabold ${
-                      state.minaPauseActive
-                        ? 'bg-[#FBBF24] text-[#160222]'
-                        : 'bg-[#240436] text-white'
+                    onClick={() => setShowShortageOnly((v) => !v)}
+                    className={`rounded-2xl border p-4 text-left transition ${
+                      showShortageOnly
+                        ? 'border-red-600 bg-red-100 ring-2 ring-red-600'
+                        : 'border-red-300 bg-red-50 hover:bg-red-100/70'
                     }`}
                   >
-                    {state.minaPauseActive ? <PlayCircle className="h-4 w-4" /> : <PauseCircle className="h-4 w-4" />}
-                    {state.minaPauseActive ? '5-Day Mode: ON (Paused)' : 'Enable 5-Day Pause'}
+                    <p className="text-[11px] font-bold text-red-700">
+                      Buildings With Shortage {showShortageOnly ? '(Filtered)' : '(Click to Filter)'}
+                    </p>
+                    <p className="font-serif-display text-2xl font-extrabold text-red-700">
+                      {shortageBuildingsCount} / 30
+                    </p>
                   </button>
+                  <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4">
+                    <p className="text-[11px] font-bold text-amber-950">Total Alarms Raised</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="font-serif-display text-2xl font-extrabold text-amber-950">
+                        {totalAlarmsCount}
+                      </p>
+                      {topAlarmRow && topAlarmRow.alarmsRaisedCount > 0 && (
+                        <span className="rounded-full bg-red-600 px-2 py-0.5 text-[10px] font-extrabold text-white">
+                          Most Alarms: Bldg {topAlarmRow.building.buildingNo} — {topAlarmRow.alarmsRaisedCount}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="glass-card rounded-2xl p-4">
+                    <p className="text-[11px] font-bold text-[#531274]">Total Leftover / Wastage %</p>
+                    <p className="font-serif-display text-2xl font-extrabold text-[#240436]">
+                      {totalLeftoverPax} Pax ({overallWastePct}%)
+                    </p>
+                  </div>
                 </div>
-              </div>
 
-              {/* Tomorrow's Smart Kitchen Auto-Indent Card (Breakfast, Lunch, Dinner) */}
-              <div className="glass-card rounded-3xl border-2 border-[#F39C12] p-6">
-                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="font-serif-display text-xl font-extrabold text-[#240436]">
-                      Tomorrow&apos;s Smart Kitchen Auto-Indent (All 30 Buildings)
-                    </h3>
-                    <p className="text-xs text-[#531274]">
-                      Recommended cooking quantities for tomorrow&apos;s Breakfast, Lunch &amp; Dinner (+3% buffer)
+                {/* Editable Per-Person (Pax) Ratios + Kitchen 1-Tap Dispatch Toggle */}
+                <div className="glass-card space-y-3 rounded-3xl p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-extrabold text-[#240436]">
+                      Per-Person (Pax) Conversion Ratios
                     </p>
+                    <button
+                      type="button"
+                      onClick={() => setShowKitchenDispatch((v) => !v)}
+                      className="rounded-xl bg-[#240436] px-3.5 py-2 text-xs font-extrabold text-[#FBBF24]"
+                    >
+                      {showKitchenDispatch ? 'Hide 1-Tap Kitchen Dispatch' : 'Open 1-Tap Kitchen Dispatch (30 Bldgs)'}
+                    </button>
                   </div>
-                  {state.minaPauseActive && (
-                    <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-extrabold text-amber-950">
-                      PAUSED FOR 5-DAY HAJJ
-                    </span>
-                  )}
+                  <div className="grid gap-2 sm:grid-cols-5">
+                    <label className="text-[11px] font-bold text-[#531274]">
+                      1 Tray Sabzi (Pax)
+                      <input
+                        type="number"
+                        min={1}
+                        value={paxRatiosDraft.traySabziPax}
+                        onChange={(e) =>
+                          setPaxRatiosDraft({ ...paxRatiosDraft, traySabziPax: Number(e.target.value) })
+                        }
+                        className="mt-1 w-full rounded-xl border border-[#E8DEC8] bg-white px-2.5 py-1.5 text-xs font-bold"
+                      />
+                    </label>
+                    <label className="text-[11px] font-bold text-[#531274]">
+                      1 Deg Biryani (Pax)
+                      <input
+                        type="number"
+                        min={1}
+                        value={paxRatiosDraft.degBiryaniPax}
+                        onChange={(e) =>
+                          setPaxRatiosDraft({ ...paxRatiosDraft, degBiryaniPax: Number(e.target.value) })
+                        }
+                        className="mt-1 w-full rounded-xl border border-[#E8DEC8] bg-white px-2.5 py-1.5 text-xs font-bold"
+                      />
+                    </label>
+                    <label className="text-[11px] font-bold text-[#531274]">
+                      1 Pkt Roti (Rotis)
+                      <input
+                        type="number"
+                        min={1}
+                        value={paxRatiosDraft.packetRotiCount}
+                        onChange={(e) =>
+                          setPaxRatiosDraft({ ...paxRatiosDraft, packetRotiCount: Number(e.target.value) })
+                        }
+                        className="mt-1 w-full rounded-xl border border-[#E8DEC8] bg-white px-2.5 py-1.5 text-xs font-bold"
+                      />
+                    </label>
+                    <label className="text-[11px] font-bold text-[#531274]">
+                      1 Pkt Roti (Pax)
+                      <input
+                        type="number"
+                        min={1}
+                        value={paxRatiosDraft.packetRotiPax}
+                        onChange={(e) =>
+                          setPaxRatiosDraft({ ...paxRatiosDraft, packetRotiPax: Number(e.target.value) })
+                        }
+                        className="mt-1 w-full rounded-xl border border-[#E8DEC8] bg-white px-2.5 py-1.5 text-xs font-bold"
+                      />
+                    </label>
+                    <div className="flex items-end">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await dispatchAction({ type: 'UPDATE_PAX_RATIOS', paxRatios: paxRatiosDraft });
+                          showToast('Saved Per-Person (Pax) Ratios!');
+                        }}
+                        className="w-full rounded-xl bg-emerald-600 py-2 text-xs font-extrabold text-white hover:bg-emerald-700"
+                      >
+                        Save Ratios
+                      </button>
+                    </div>
+                  </div>
                 </div>
 
-                <div className="grid gap-4 sm:grid-cols-3">
-                  <div className="rounded-2xl bg-[#F4EFE6] p-4">
-                    <p className="text-xs font-extrabold uppercase text-[#531274]">Breakfast</p>
-                    <p className="mt-1 font-serif-display text-2xl font-extrabold text-[#240436]">
-                      {state.minaPauseActive
-                        ? '0'
-                        : `${Math.round(indentMetrics.totalHajjis * 2.5).toLocaleString()} Rotis`}
-                    </p>
-                    <p className="text-xs font-bold text-[#D97706]">
-                      {state.minaPauseActive
-                        ? 'Paused'
-                        : `${Math.round(indentMetrics.totalHajjis * 0.18).toLocaleString()} kg Nihari / Paya / Tea`}
-                    </p>
+                {/* Central Kitchen 1-Tap Dispatch View */}
+                {showKitchenDispatch && (
+                  <div className="glass-card space-y-3 rounded-3xl border-2 border-[#F39C12]/40 p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="font-serif-display text-base font-extrabold text-[#240436]">
+                          Central Kitchen 1-Tap Dispatch ({ledgerMealFilter})
+                        </h3>
+                        <p className="text-[11px] text-[#531274]">
+                          Pre-filled by each building&apos;s Active Hajji Headcount
+                        </p>
+                      </div>
+                    </div>
+                    <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                      {ledgerRows.map((row) => {
+                        const pax = kitchenPaxAdjust[row.building.buildingNo] ?? row.dispatchedPax;
+                        return (
+                          <div
+                            key={row.building.buildingNo}
+                            className="flex items-center justify-between gap-2 rounded-xl border border-[#E8DEC8] bg-white p-2.5"
+                          >
+                            <div>
+                              <p className="text-xs font-extrabold text-[#240436]">
+                                Bldg #{String(row.building.buildingNo).padStart(2, '0')}
+                              </p>
+                              <p className="text-[11px] font-bold text-[#531274]">
+                                {pax} Pax ({row.building.activeHajjis} Hajjis)
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-1">
+                              {[-5, 5, 10].map((d) => (
+                                <button
+                                  key={d}
+                                  type="button"
+                                  onClick={() =>
+                                    setKitchenPaxAdjust({
+                                      ...kitchenPaxAdjust,
+                                      [row.building.buildingNo]: Math.max(0, pax + d),
+                                    })
+                                  }
+                                  className="rounded-lg bg-[#F4EFE6] px-1.5 py-1 text-[10px] font-extrabold text-[#240436]"
+                                >
+                                  {d > 0 ? `+${d}` : d}
+                                </button>
+                              ))}
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await dispatchAction({
+                                    type: 'DISPATCH_KITCHEN_PAX',
+                                    buildingNo: row.building.buildingNo,
+                                    mealType: ledgerMealFilter,
+                                    pax,
+                                    dispatchedBy: 'Admin / Central Kitchen',
+                                  });
+                                  showToast(`Dispatched ${pax} Pax to Bldg #${row.building.buildingNo}`);
+                                }}
+                                className={`rounded-xl px-2.5 py-1.5 text-[11px] font-extrabold ${
+                                  row.dispatchedAt
+                                    ? 'bg-emerald-100 text-emerald-900'
+                                    : 'bg-[#240436] text-[#FBBF24]'
+                                }`}
+                              >
+                                {row.dispatchedAt ? '✓ Sent' : '✓ Dispatch'}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <div className="rounded-2xl bg-[#F4EFE6] p-4">
-                    <p className="text-xs font-extrabold uppercase text-[#531274]">Lunch</p>
-                    <p className="mt-1 font-serif-display text-2xl font-extrabold text-[#240436]">
-                      {state.minaPauseActive
-                        ? '0 kg'
-                        : `${indentMetrics.recommendedTomorrowKg.toLocaleString()} kg`}
-                    </p>
-                    <p className="text-xs font-bold text-[#D97706]">
-                      Rice, Gravy &amp; {Math.round(indentMetrics.totalHajjis * 3.2).toLocaleString()} Rotis
-                    </p>
-                  </div>
-                  <div className="rounded-2xl bg-[#F4EFE6] p-4">
-                    <p className="text-xs font-extrabold uppercase text-[#531274]">Dinner</p>
-                    <p className="mt-1 font-serif-display text-2xl font-extrabold text-[#240436]">
-                      {state.minaPauseActive
-                        ? '0 kg'
-                        : `${Math.round(indentMetrics.recommendedTomorrowKg * 0.95).toLocaleString()} kg`}
-                    </p>
-                    <p className="text-xs font-bold text-[#D97706]">
-                      Dal, Sabzi, Chicken &amp; {Math.round(indentMetrics.totalHajjis * 3.0).toLocaleString()} Rotis
-                    </p>
-                  </div>
-                </div>
-              </div>
+                )}
 
-              <div className="glass-card space-y-4 rounded-3xl p-5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="font-serif-display text-lg font-extrabold text-[#240436]">
-                    Cover ID, Package &amp; Thermos Tiffin Tracker
-                  </h3>
-                  <div className="relative">
-                    <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                    <input
-                      type="search"
-                      placeholder="Search Cover ID..."
-                      value={coverSearch}
-                      onChange={(e) => setCoverSearch(e.target.value)}
-                      className="rounded-xl border border-[#E8DEC8] bg-white py-1.5 pl-9 pr-3 text-xs font-bold"
-                    />
-                  </div>
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
+                {/* 30-Building Live Ledger Table */}
+                <div
+                  tabIndex={0}
+                  role="region"
+                  aria-label="30-Building Person-First Ledger"
+                  className="table-wrapper glass-card rounded-3xl p-2"
+                >
+                  <table className="text-left text-xs">
                     <thead className="bg-[#240436] text-[#FBBF24]">
                       <tr>
-                        <th className="px-3 py-2.5">Cover ID</th>
-                        <th className="px-3 py-2.5">Head Pilgrim</th>
-                        <th className="px-3 py-2.5">Bldg</th>
-                        <th className="px-3 py-2.5">Package</th>
-                        <th className="px-3 py-2.5">Payment</th>
-                        <th className="px-3 py-2.5">Thermos Tiffin</th>
+                        <th className="px-3 py-3">Building</th>
+                        <th className="px-3 py-3">Active Hajji</th>
+                        <th className="px-3 py-3">Kitchen Dispatched</th>
+                        <th className="px-3 py-3">🚨 Alarms Raised</th>
+                        <th className="px-3 py-3">Shortage / Transfer (+/-)</th>
+                        <th className="px-3 py-3">Closing Leftover</th>
+                        <th className="px-3 py-3">Net Consumed</th>
+                        <th className="px-3 py-3">Status Badge</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#E8DEC8] bg-white">
-                      {filteredCovers.map((c) => (
-                        <tr key={c.coverId}>
-                          <th className="px-3 py-2.5 font-extrabold text-[#240436]">{c.coverId}</th>
-                          <td className="px-3 py-2.5">{c.headName} ({c.groupSize})</td>
-                          <td className="px-3 py-2.5">#{c.buildingNo}</td>
-                          <td className="px-3 py-2.5">{c.packageType}</td>
+                      {displayedRows.map((row) => (
+                        <tr key={row.building.buildingNo} className="hover:bg-[#FAF8F5]">
+                          <th className="px-3 py-2.5 font-extrabold text-[#240436]">
+                            Bldg #{String(row.building.buildingNo).padStart(2, '0')}
+                          </th>
+                          <td className="px-3 py-2.5">{row.building.activeHajjis}</td>
+                          <td className="px-3 py-2.5 font-bold">{row.dispatchedPax} Pax</td>
                           <td className="px-3 py-2.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                dispatchAction({
-                                  type: 'UPDATE_COVER_PACKAGE',
-                                  coverId: c.coverId,
-                                  paymentStatus: c.paymentStatus === 'Paid' ? '50% Advance' : 'Paid',
-                                })
-                              }
-                              className="rounded-full bg-[#F4EFE6] px-2.5 py-0.5 font-bold"
-                            >
-                              {c.paymentStatus}
-                            </button>
+                            {row.alarmsRaisedCount > 0 ? (
+                              <button
+                                type="button"
+                                onClick={() => setAlarmDrawerBuilding(row.building.buildingNo)}
+                                className="inline-flex items-center gap-1 rounded-full bg-red-100 px-2.5 py-1 text-[11px] font-extrabold text-red-800 hover:bg-red-200"
+                              >
+                                🚨 {row.alarmsRaisedCount} Alarm{row.alarmsRaisedCount > 1 ? 's' : ''}
+                              </button>
+                            ) : (
+                              <span className="text-slate-400">0</span>
+                            )}
                           </td>
                           <td className="px-3 py-2.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                dispatchAction({
-                                  type: 'UPDATE_COVER_PACKAGE',
-                                  coverId: c.coverId,
-                                  tiffinStatus: c.tiffinStatus === 'Issued' ? 'Pending' : 'Issued',
-                                })
-                              }
-                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-bold ${
-                                c.tiffinStatus === 'Issued'
-                                  ? 'bg-emerald-600 text-white'
-                                  : 'bg-rose-100 text-rose-800'
-                              }`}
-                            >
-                              <Package className="h-3 w-3" />
-                              {c.tiffinStatus}
-                            </button>
+                            <div className="flex flex-wrap items-center gap-1.5 font-bold">
+                              {row.shortagePax > 0 && (
+                                <span className="text-red-700">Shortage: {row.shortageSummary}</span>
+                              )}
+                              {row.emgIn > 0 && <span className="text-emerald-700">+{row.emgIn}</span>}
+                              {row.emgOut > 0 && <span className="text-amber-700">-{row.emgOut}</span>}
+                              {row.shortagePax === 0 && row.emgIn === 0 && row.emgOut === 0 && (
+                                <span className="text-slate-400">—</span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2.5 font-bold text-rose-700">
+                            {row.leftoverPax} Pax ({row.wastePct.toFixed(1)}%)
+                            {row.leftoverReason && (
+                              <span className="block text-[10px] font-semibold text-slate-600">
+                                {row.leftoverReason}
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5 font-extrabold text-[#240436]">
+                            {row.netConsumedPax} Pax
+                          </td>
+                          <td className="px-3 py-2.5">
+                            {row.status === 'SHORTAGE' ? (
+                              <span className="rounded-full bg-red-100 px-2.5 py-0.5 text-[10px] font-extrabold text-red-800">
+                                🔴 Khana Kam Pada
+                              </span>
+                            ) : row.status === 'HIGH_WASTAGE' ? (
+                              <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-950">
+                                🟡 High Wastage
+                              </span>
+                            ) : (
+                              <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-900">
+                                🟢 Balanced
+                              </span>
+                            )}
                           </td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
+
+                {/* Next-Day Smart Auto-Indent Card */}
+                <div className="glass-card space-y-3 rounded-3xl border-2 border-emerald-300 bg-emerald-50/40 p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-serif-display text-lg font-extrabold text-[#240436]">
+                        Next-Day Smart Auto-Indent Recommendations
+                      </h3>
+                      <p className="text-xs text-[#531274]">
+                        Automatically increases tomorrow&apos;s Pax for shortage buildings and trims &gt;15% leftover buildings
+                      </p>
+                    </div>
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-3 lg:grid-cols-5">
+                    {ledgerRows
+                      .filter((r) => r.indentDelta !== 0)
+                      .slice(0, 10)
+                      .map((r) => (
+                        <div
+                          key={r.building.buildingNo}
+                          className="rounded-2xl border border-[#E8DEC8] bg-white p-3 text-xs"
+                        >
+                          <p className="font-extrabold text-[#240436]">
+                            Bldg #{String(r.building.buildingNo).padStart(2, '0')}
+                          </p>
+                          <p className="text-[11px] text-slate-600">Base: {r.building.activeHajjis} Pax</p>
+                          <p
+                            className={`mt-1 font-extrabold ${
+                              r.indentDelta > 0 ? 'text-red-700' : 'text-amber-800'
+                            }`}
+                          >
+                            Tomorrow: {r.recommendedTomorrowPax} Pax (
+                            {r.indentDelta > 0 ? `+${r.indentDelta}` : r.indentDelta})
+                          </p>
+                        </div>
+                      ))}
+                    {ledgerRows.every((r) => r.indentDelta === 0) && (
+                      <p className="text-xs font-semibold text-emerald-900 sm:col-span-3">
+                        All 30 buildings are balanced — tomorrow&apos;s dispatch matches Active Hajji headcount!
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Building Alarm History Drawer Modal */}
+                {drawerRow && (
+                  <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+                    <div className="w-full max-w-lg rounded-3xl border-2 border-[#240436] bg-white p-5 shadow-2xl">
+                      <div className="flex items-center justify-between">
+                        <h3 className="font-serif-display text-lg font-extrabold text-[#240436]">
+                          🚨 Building #{String(drawerRow.building.buildingNo).padStart(2, '0')} Alarm History
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={() => setAlarmDrawerBuilding(null)}
+                          className="rounded-lg bg-slate-100 px-3 py-1 text-xs font-extrabold text-slate-700"
+                        >
+                          Close
+                        </button>
+                      </div>
+                      <div className="mt-3 max-h-80 space-y-2 overflow-y-auto">
+                        {drawerRow.buildingAlerts.map((a) => (
+                          <div
+                            key={a.id}
+                            className="rounded-xl border border-[#E8DEC8] bg-[#FAF8F5] p-3 text-xs"
+                          >
+                            <div className="flex justify-between font-extrabold text-[#240436]">
+                              <span>{a.itemName}</span>
+                              <span>{a.status}</span>
+                            </div>
+                            <p className="mt-1 text-[11px] text-slate-600">
+                              Triggered: {new Date(a.triggeredAt).toLocaleTimeString()} • Supplier:{' '}
+                              {a.claimedByStaff || 'Pending'}
+                              {a.deliveredAt
+                                ? ` • Delivered: ${new Date(a.deliveredAt).toLocaleTimeString()}`
+                                : ''}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
-            </div>
-          )}
+            );
+          })()}
+
+          {/* TAB 4: HAJJI HEADCOUNT, CONSUMPTION ANALYTICS, 5-DAY HAJJ MODE & AUTO-INDENT */}
+          {activeTab === 'analytics' && (() => {
+            const todayStr = new Date().toISOString().slice(0, 10);
+            const hajjMode = getEffectiveHajjMode(state, todayStr);
+            const tomorrowDay = getTomorrowDayName();
+            const indentRows = computeTomorrowIndentRows(state, indentMeal, tomorrowDay, indentOverrides);
+
+            const totalEffectiveHajjis = state.buildings.reduce(
+              (s, b) => s + getEffectiveActiveHajjis(b, state.coverPackages, todayStr),
+              0
+            );
+            const awayBuildingsCount = state.buildings.filter((b) => isBuildingAwayToday(b, todayStr)).length;
+            const totalSuggestedPax = indentRows.reduce((s, r) => s + r.suggestedPax, 0);
+            const totalTrays = indentRows.reduce((s, r) => s + r.trays, 0);
+            const totalDegs = indentRows.reduce((s, r) => s + r.degs, 0);
+            const totalRotiPkts = indentRows.reduce((s, r) => s + r.rotiPackets, 0);
+            const totalFlasks = indentRows.reduce((s, r) => s + r.teaFlasks, 0);
+
+            const tomorrowDishes = state.menu[tomorrowDay]?.[indentMeal] ?? [];
+
+            return (
+              <div className="space-y-6">
+                {/* 5-Day Hajj Pause Control Card */}
+                <div className="glass-card space-y-4 rounded-3xl border-2 border-[#F39C12] p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="font-serif-display text-xl font-extrabold text-[#240436]">
+                        5-Day Hajj Pause Control Card (Mina, Muzdalifah &amp; Arafat: 8–12/13 Zil-Hijjah)
+                      </h2>
+                      <p className="text-xs text-[#531274]">
+                        Scheduled auto-pause, Stay-Back Pax override for elderly/staff, and 12th/13th return ramp-up
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        dispatchAction({
+                          type: 'UPDATE_HAJJ_MODE',
+                          hajjMode: {
+                            ...hajjMode,
+                            active: !hajjMode.active,
+                            resumePct: !hajjMode.active ? 0 : 100,
+                          },
+                        })
+                      }
+                      className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-extrabold ${
+                        hajjMode.active ? 'bg-[#FBBF24] text-[#160222]' : 'bg-[#240436] text-white'
+                      }`}
+                    >
+                      {hajjMode.active ? <PlayCircle className="h-4 w-4" /> : <PauseCircle className="h-4 w-4" />}
+                      {hajjMode.active ? `5-Day Mode: ON (${hajjMode.resumePct}%)` : 'Enable 5-Day Pause'}
+                    </button>
+                  </div>
+
+                  {/* Schedule Dates & Return Ramp-Up Presets */}
+                  <div className="grid gap-3 sm:grid-cols-5">
+                    <label className="text-[11px] font-bold text-[#531274]">
+                      Auto-Pause Start Date
+                      <input
+                        type="date"
+                        value={hajjMode.startDate || ''}
+                        onChange={(e) =>
+                          dispatchAction({
+                            type: 'UPDATE_HAJJ_MODE',
+                            hajjMode: { ...hajjMode, startDate: e.target.value },
+                          })
+                        }
+                        className="mt-1 w-full rounded-xl border border-[#E8DEC8] bg-white px-2.5 py-1.5 text-xs font-bold"
+                      />
+                    </label>
+                    <label className="text-[11px] font-bold text-[#531274]">
+                      Auto-Pause End Date
+                      <input
+                        type="date"
+                        value={hajjMode.endDate || ''}
+                        onChange={(e) =>
+                          dispatchAction({
+                            type: 'UPDATE_HAJJ_MODE',
+                            hajjMode: { ...hajjMode, endDate: e.target.value },
+                          })
+                        }
+                        className="mt-1 w-full rounded-xl border border-[#E8DEC8] bg-white px-2.5 py-1.5 text-xs font-bold"
+                      />
+                    </label>
+                    <div className="flex flex-wrap items-end gap-1.5 sm:col-span-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          dispatchAction({
+                            type: 'UPDATE_HAJJ_MODE',
+                            hajjMode: { ...hajjMode, active: true, resumePct: 0 },
+                          });
+                          showToast('Hajj Mode: Pause (0% + Stay-Back Pax)');
+                        }}
+                        className={`rounded-xl px-3 py-2 text-xs font-extrabold ${
+                          hajjMode.active && hajjMode.resumePct === 0
+                            ? 'bg-red-600 text-white'
+                            : 'bg-[#F4EFE6] text-[#240436]'
+                        }`}
+                      >
+                        Pause (0% + Stay-Back)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          dispatchAction({
+                            type: 'UPDATE_HAJJ_MODE',
+                            hajjMode: { ...hajjMode, active: true, resumePct: 50 },
+                          });
+                          showToast('Nafar-e-Awwal: 12th Return (50% Resume)');
+                        }}
+                        className={`rounded-xl px-3 py-2 text-xs font-extrabold ${
+                          hajjMode.active && hajjMode.resumePct === 50
+                            ? 'bg-[#FBBF24] text-[#160222]'
+                            : 'bg-[#F4EFE6] text-[#240436]'
+                        }`}
+                      >
+                        12th Return (50% Resume)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          dispatchAction({
+                            type: 'UPDATE_HAJJ_MODE',
+                            hajjMode: { ...hajjMode, active: false, resumePct: 100 },
+                          });
+                          showToast('Nafar-e-Sani: 13th Full Return (100% Resume)');
+                        }}
+                        className={`rounded-xl px-3 py-2 text-xs font-extrabold ${
+                          !hajjMode.active || hajjMode.resumePct === 100
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-[#F4EFE6] text-[#240436]'
+                        }`}
+                      >
+                        13th Full Return (100% Resume)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowStayBackGrid((v) => !v)}
+                        className="rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-extrabold text-[#240436]"
+                      >
+                        {showStayBackGrid ? 'Hide Stay-Back Pax' : 'Edit Stay-Back Pax (30 Bldgs)'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {showStayBackGrid && (
+                    <div className="grid grid-cols-3 gap-2 rounded-2xl bg-[#F4EFE6] p-3 sm:grid-cols-6">
+                      {state.buildings.map((b) => (
+                        <label key={b.buildingNo} className="text-[10px] font-bold text-[#240436]">
+                          Bldg #{String(b.buildingNo).padStart(2, '0')} Stay-Back
+                          <input
+                            type="number"
+                            min={0}
+                            value={hajjMode.stayBackByBuilding[b.buildingNo] ?? 0}
+                            onChange={(e) =>
+                              dispatchAction({
+                                type: 'UPDATE_HAJJ_MODE',
+                                hajjMode: {
+                                  ...hajjMode,
+                                  stayBackByBuilding: {
+                                    ...hajjMode.stayBackByBuilding,
+                                    [b.buildingNo]: Math.max(0, Number(e.target.value)),
+                                  },
+                                },
+                              })
+                            }
+                            className="mt-0.5 w-full rounded-lg border border-[#E8DEC8] bg-white px-2 py-1 text-xs font-bold"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Top KPI Summary & Madinah/Ziyarat Away Toggle */}
+                <div className="grid gap-4 sm:grid-cols-4">
+                  <div className="glass-card rounded-2xl p-4">
+                    <Users className="mb-1 h-5 w-5 text-[#3B0A54]" />
+                    <p className="text-[11px] font-bold text-[#531274]">Effective Active Hajjis</p>
+                    <p className="font-serif-display text-2xl font-extrabold text-[#240436]">
+                      {totalEffectiveHajjis.toLocaleString()}
+                    </p>
+                    <p className="text-[10px] font-bold text-amber-700">
+                      {awayBuildingsCount} Bldg(s) Away in Madinah/Ziyarat
+                    </p>
+                  </div>
+                  <div className="glass-card rounded-2xl p-4">
+                    <Calculator className="mb-1 h-5 w-5 text-[#D97706]" />
+                    <p className="text-[11px] font-bold text-[#531274]">Meal Attendance Pattern</p>
+                    <p className="font-serif-display text-sm font-extrabold text-[#240436]">
+                      B: 90% • L: 78% (Haram) • D: 92%
+                    </p>
+                  </div>
+                  <div className="glass-card rounded-2xl border-2 border-[#F39C12] p-4">
+                    <PackageCheck className="mb-1 h-5 w-5 text-emerald-600" />
+                    <p className="text-[11px] font-bold text-[#531274]">Wastage Rate</p>
+                    <p className="font-serif-display text-2xl font-extrabold text-emerald-700">
+                      {indentMetrics.wastagePct}%
+                    </p>
+                  </div>
+                  <div className="glass-card flex flex-col justify-between rounded-2xl p-4">
+                    <p className="text-[11px] font-bold text-[#531274]">Madinah / Ziyarat Movement</p>
+                    <button
+                      type="button"
+                      onClick={() => setShowBuildingAwayGrid((v) => !v)}
+                      className="mt-2 rounded-xl bg-[#240436] px-3 py-2 text-xs font-extrabold text-[#FBBF24]"
+                    >
+                      {showBuildingAwayGrid ? 'Hide Building Away Toggles' : 'Mark Buildings Away (30 Bldgs)'}
+                    </button>
+                  </div>
+                </div>
+
+                {showBuildingAwayGrid && (
+                  <div className="glass-card grid grid-cols-2 gap-2 rounded-3xl p-4 sm:grid-cols-5">
+                    {state.buildings.map((b) => {
+                      const away = isBuildingAwayToday(b, todayStr);
+                      return (
+                        <button
+                          key={b.buildingNo}
+                          type="button"
+                          onClick={() => {
+                            dispatchAction({
+                              type: 'TOGGLE_BUILDING_AWAY',
+                              buildingNo: b.buildingNo,
+                              awayMadinah: !away,
+                            });
+                            showToast(
+                              !away
+                                ? `Bldg #${b.buildingNo} marked Away — Madinah / Ziyarat`
+                                : `Bldg #${b.buildingNo} marked Active in Azizia`
+                            );
+                          }}
+                          className={`rounded-xl border px-3 py-2 text-left text-xs font-extrabold ${
+                            away
+                              ? 'border-amber-400 bg-amber-100 text-amber-950'
+                              : 'border-[#E8DEC8] bg-white text-[#240436]'
+                          }`}
+                        >
+                          Bldg #{String(b.buildingNo).padStart(2, '0')} ({b.activeHajjis})
+                          <span className="block text-[10px] font-bold">
+                            {away ? '✈️ Away (Madinah/Ziyarat)' : '✓ Active Azizia'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Tomorrow's Smart Kitchen Auto-Indent Engine */}
+                <div className="glass-card space-y-4 rounded-3xl border-2 border-[#F39C12] p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="font-serif-display text-xl font-extrabold text-[#240436]">
+                        Tomorrow&apos;s Smart Kitchen Auto-Indent ({tomorrowDay} • {indentMeal})
+                      </h3>
+                      <p className="text-xs text-[#531274]">
+                        Formula: (Active Hajji × Meal Attendance %) + Special Dish Buffer (+12%) + Shortage Correction
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(['Breakfast', 'Lunch', 'Dinner'] as const).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => setIndentMeal(m)}
+                          className={`rounded-full px-3.5 py-1.5 text-xs font-extrabold ${
+                            indentMeal === m
+                              ? 'bg-[#240436] text-[#FBBF24]'
+                              : 'border border-[#E8DEC8] bg-white text-[#240436]'
+                          }`}
+                        >
+                          {m}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Dish-Type Demand Tagging for Tomorrow's Menu */}
+                  <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-[#F4EFE6] p-3">
+                    <span className="text-[11px] font-extrabold text-[#240436]">
+                      {tomorrowDay} {indentMeal} Dish Demand Tags:
+                    </span>
+                    {tomorrowDishes.map((dish) => {
+                      const isHigh = dish.demandType === 'High-Demand';
+                      return (
+                        <button
+                          key={dish.id}
+                          type="button"
+                          onClick={async () => {
+                            const nextMenu = {
+                              ...state.menu,
+                              [tomorrowDay]: {
+                                ...state.menu[tomorrowDay],
+                                [indentMeal]: tomorrowDishes.map((d) =>
+                                  d.id === dish.id
+                                    ? { ...d, demandType: isHigh ? ('Regular' as const) : ('High-Demand' as const) }
+                                    : d
+                                ),
+                              },
+                            };
+                            await dispatchAction({ type: 'UPDATE_MENU', menu: nextMenu });
+                            showToast(`${dish.name} tagged as ${isHigh ? 'Regular (0%)' : 'High-Demand (+12%)'}`);
+                          }}
+                          className={`rounded-full px-3 py-1 text-[11px] font-extrabold ${
+                            isHigh ? 'bg-red-600 text-white' : 'bg-white text-[#240436] border border-[#E8DEC8]'
+                          }`}
+                        >
+                          {dish.name} • {isHigh ? 'High-Demand (+12%)' : 'Regular (0%)'}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Interactive Tomorrow's Kitchen Indent Table */}
+                  <div tabIndex={0} role="region" aria-label="Tomorrow Kitchen Indent Table" className="table-wrapper">
+                    <table className="text-left text-xs">
+                      <thead className="bg-[#240436] text-[#FBBF24]">
+                        <tr>
+                          <th className="px-3 py-2.5">Building</th>
+                          <th className="px-3 py-2.5">Active Hajji</th>
+                          <th className="px-3 py-2.5">Last 3-Day Avg</th>
+                          <th className="px-3 py-2.5">Menu Factor</th>
+                          <th className="px-3 py-2.5">Suggested Pax (+/-5)</th>
+                          <th className="px-3 py-2.5">Kitchen Equivalent</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E8DEC8] bg-white">
+                        {indentRows.map((row) => (
+                          <tr key={row.building.buildingNo} className="hover:bg-[#FAF8F5]">
+                            <th className="px-3 py-2 font-extrabold text-[#240436]">
+                              Bldg #{String(row.building.buildingNo).padStart(2, '0')}
+                              {row.isAway && (
+                                <span className="ml-1 rounded bg-amber-100 px-1.5 py-0.5 text-[9px] text-amber-900">
+                                  Away
+                                </span>
+                              )}
+                            </th>
+                            <td className="px-3 py-2">{row.effectiveActiveHajjis}</td>
+                            <td className="px-3 py-2">
+                              {row.last3DayAvgPax} Pax ({row.attendancePct}%)
+                            </td>
+                            <td className="px-3 py-2">
+                              {row.menuFactorPct > 0 ? (
+                                <span className="rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-extrabold text-red-800">
+                                  +{row.menuFactorPct}% Special
+                                </span>
+                              ) : (
+                                <span className="text-slate-500">Regular (0%)</span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2">
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setIndentOverrides({
+                                      ...indentOverrides,
+                                      [row.building.buildingNo]: Math.max(0, row.suggestedPax - 5),
+                                    })
+                                  }
+                                  className="rounded bg-[#F4EFE6] px-2 py-0.5 font-extrabold text-[#240436]"
+                                >
+                                  -5
+                                </button>
+                                <span className="min-w-[52px] text-center font-extrabold text-[#240436]">
+                                  {row.suggestedPax} Pax
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setIndentOverrides({
+                                      ...indentOverrides,
+                                      [row.building.buildingNo]: row.suggestedPax + 5,
+                                    })
+                                  }
+                                  className="rounded bg-[#F4EFE6] px-2 py-0.5 font-extrabold text-[#240436]"
+                                >
+                                  +5
+                                </button>
+                              </div>
+                            </td>
+                            <td className="px-3 py-2 font-bold text-[#531274]">
+                              {row.trays} Trays • {row.degs} Degs • {row.rotiPackets} Roti Pkts
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Grand Total & 1-Click Approve & Send */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#240436] p-4 text-white">
+                    <div className="text-xs">
+                      <p className="font-extrabold text-[#FBBF24]">
+                        GRAND TOTAL ({tomorrowDay} {indentMeal}): {totalSuggestedPax.toLocaleString()} Pax
+                      </p>
+                      <p className="mt-0.5 text-amber-100">
+                        {totalTrays} Trays • {totalDegs} Degs • {totalRotiPkts} Rumali Roti Packets • {totalFlasks} Tea Flasks
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const slip = generateKitchenWhatsAppSlip(indentRows, indentMeal, tomorrowDay);
+                          setKitchenSlipPreview(slip);
+                          if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                            navigator.clipboard.writeText(slip).catch(() => {});
+                          }
+                          showToast('Approved & Copied 4:00 AM WhatsApp Kitchen Slip!');
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-extrabold text-[#160222] hover:bg-emerald-400"
+                      >
+                        <MessageCircle className="h-4 w-4" />
+                        Approve &amp; Send Tomorrow&apos;s Kitchen Indent
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (typeof window !== 'undefined') window.print();
+                        }}
+                        className="rounded-xl bg-[#FBBF24] px-4 py-2 text-xs font-extrabold text-[#160222]"
+                      >
+                        Print Kitchen Sheet
+                      </button>
+                    </div>
+                  </div>
+
+                  {kitchenSlipPreview && (
+                    <div className="rounded-2xl border border-emerald-300 bg-emerald-50 p-4">
+                      <div className="mb-2 flex items-center justify-between">
+                        <span className="text-xs font-extrabold text-emerald-950">
+                          WhatsApp Kitchen Slip (Copied to Clipboard)
+                        </span>
+                        <a
+                          href={`https://wa.me/?text=${encodeURIComponent(kitchenSlipPreview)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="rounded-lg bg-emerald-600 px-3 py-1 text-[11px] font-extrabold text-white"
+                        >
+                          Open WhatsApp Share →
+                        </a>
+                      </div>
+                      <pre className="whitespace-pre-wrap text-[11px] font-semibold text-slate-800">
+                        {kitchenSlipPreview}
+                      </pre>
+                    </div>
+                  )}
+                </div>
+
+                {/* Cover ID, Arrival/Departure, Madinah/Ziyarat & Thermos Tiffin Tracker */}
+                <div className="glass-card space-y-4 rounded-3xl p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="font-serif-display text-lg font-extrabold text-[#240436]">
+                      Cover ID, Arrival/Departure &amp; Thermos Tiffin Tracker
+                    </h3>
+                    <div className="relative">
+                      <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                      <input
+                        type="search"
+                        placeholder="Search Cover ID..."
+                        value={coverSearch}
+                        onChange={(e) => setCoverSearch(e.target.value)}
+                        className="rounded-xl border border-[#E8DEC8] bg-white py-1.5 pl-9 pr-3 text-xs font-bold"
+                      />
+                    </div>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-[#240436] text-[#FBBF24]">
+                        <tr>
+                          <th className="px-3 py-2.5">Cover ID</th>
+                          <th className="px-3 py-2.5">Head Pilgrim</th>
+                          <th className="px-3 py-2.5">Bldg</th>
+                          <th className="px-3 py-2.5">Movement</th>
+                          <th className="px-3 py-2.5">Payment</th>
+                          <th className="px-3 py-2.5">Thermos Tiffin</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E8DEC8] bg-white">
+                        {filteredCovers.map((c) => (
+                          <tr key={c.coverId}>
+                            <th className="px-3 py-2.5 font-extrabold text-[#240436]">{c.coverId}</th>
+                            <td className="px-3 py-2.5">{c.headName} ({c.groupSize})</td>
+                            <td className="px-3 py-2.5">#{c.buildingNo}</td>
+                            <td className="px-3 py-2.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  dispatchAction({
+                                    type: 'TOGGLE_COVER_AWAY',
+                                    coverId: c.coverId,
+                                    awayMadinah: !c.awayMadinah,
+                                  })
+                                }
+                                className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                                  c.awayMadinah
+                                    ? 'bg-amber-100 text-amber-950'
+                                    : 'bg-emerald-100 text-emerald-900'
+                                }`}
+                              >
+                                {c.awayMadinah ? '✈️ Away (Madinah)' : '✓ In Azizia'}
+                              </button>
+                            </td>
+                            <td className="px-3 py-2.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  dispatchAction({
+                                    type: 'UPDATE_COVER_PACKAGE',
+                                    coverId: c.coverId,
+                                    paymentStatus: c.paymentStatus === 'Paid' ? '50% Advance' : 'Paid',
+                                  })
+                                }
+                                className="rounded-full bg-[#F4EFE6] px-2.5 py-0.5 font-bold"
+                              >
+                                {c.paymentStatus}
+                              </button>
+                            </td>
+                            <td className="px-3 py-2.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  dispatchAction({
+                                    type: 'UPDATE_COVER_PACKAGE',
+                                    coverId: c.coverId,
+                                    tiffinStatus: c.tiffinStatus === 'Issued' ? 'Pending' : 'Issued',
+                                  })
+                                }
+                                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-bold ${
+                                  c.tiffinStatus === 'Issued'
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'bg-rose-100 text-rose-800'
+                                }`}
+                              >
+                                <Package className="h-3 w-3" />
+                                {c.tiffinStatus}
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* TAB 5: STAFF LIVE GPS TRACKING MAP (GOOGLE MAPS) */}
           {activeTab === 'gps' && <AdminLiveGpsMap onToast={showToast} />}
@@ -2258,6 +2984,210 @@ export default function MasterAdminPage() {
               </div>
             </div>
           )}
+
+          {/* TAB 7: 1-CLICK DAILY ADMIN EXECUTIVE REPORT (/admin?tab=reports) */}
+          {activeTab === 'reports' && (() => {
+            const report = compileDailyExecutiveReport(state, reportDate);
+            const whatsappText = formatExecutiveWhatsAppReport(report, cmsDraft.brandName);
+
+            const handleDownloadCsv = () => {
+              const csv = generateExecutiveCsv(state, reportDate);
+              const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = `faith-food-daily-report-${reportDate}.csv`;
+              a.click();
+              URL.revokeObjectURL(url);
+              showToast(`Downloaded CSV report for ${reportDate}`);
+            };
+
+            return (
+              <div className="space-y-6">
+                {/* Report Header, Date Picker & 3-Format 1-Click Export Controls */}
+                <div className="glass-card flex flex-wrap items-center justify-between gap-3 rounded-3xl border-2 border-[#240436] p-5">
+                  <div>
+                    <span className="rounded-full bg-[#FBBF24] px-2.5 py-0.5 text-[10px] font-extrabold text-[#160222]">
+                      {cmsDraft.brandName.toUpperCase()} • EXECUTIVE BRIEF
+                    </span>
+                    <h2 className="mt-1 font-serif-display text-xl font-extrabold text-[#240436]">
+                      Daily Admin Executive Report
+                    </h2>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="date"
+                      aria-label="Report Date"
+                      value={reportDate}
+                      onChange={(e) => setReportDate(e.target.value)}
+                      className="rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-bold"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                          navigator.clipboard.writeText(whatsappText).catch(() => {});
+                        }
+                        showToast('Copied WhatsApp Executive Report to clipboard!');
+                      }}
+                      className="rounded-xl bg-[#240436] px-3 py-2 text-xs font-extrabold text-[#FBBF24]"
+                    >
+                      Copy Report
+                    </button>
+                    <a
+                      href={`https://wa.me/?text=${encodeURIComponent(whatsappText)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-extrabold text-white hover:bg-emerald-700"
+                    >
+                      <MessageCircle className="h-4 w-4" />
+                      Send to WhatsApp
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (typeof window !== 'undefined') window.print();
+                      }}
+                      className="rounded-xl bg-[#FBBF24] px-3 py-2 text-xs font-extrabold text-[#160222]"
+                    >
+                      Print / PDF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadCsv}
+                      className="inline-flex items-center gap-1 rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-extrabold text-[#240436]"
+                    >
+                      <Download className="h-4 w-4" />
+                      Download CSV / Excel
+                    </button>
+                  </div>
+                </div>
+
+                {/* Section 1: Executive Snapshot */}
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="glass-card rounded-2xl p-4">
+                    <p className="text-[11px] font-bold text-[#531274]">Total Active Hajjis (30 Bldgs)</p>
+                    <p className="font-serif-display text-2xl font-extrabold text-[#240436]">
+                      {report.executiveSnapshot.totalActiveHajjis.toLocaleString()}
+                    </p>
+                  </div>
+                  <div className="glass-card rounded-2xl p-4">
+                    <p className="text-[11px] font-bold text-[#531274]">Total Meals Dispatched Today</p>
+                    <p className="font-serif-display text-2xl font-extrabold text-[#240436]">
+                      {report.executiveSnapshot.totalMealsDispatched.toLocaleString()}
+                    </p>
+                    <p className="text-[10px] font-semibold text-slate-600">
+                      B: {report.executiveSnapshot.breakfastPax} • L: {report.executiveSnapshot.lunchPax} • D:{' '}
+                      {report.executiveSnapshot.dinnerPax}
+                    </p>
+                  </div>
+                  <div className="glass-card rounded-2xl p-4">
+                    <p className="text-[11px] font-bold text-[#531274]">Overall Wastage %</p>
+                    <p className="font-serif-display text-2xl font-extrabold text-emerald-700">
+                      {report.executiveSnapshot.overallWastagePct}%
+                    </p>
+                  </div>
+                </div>
+
+                {/* Section 2 & 3: Red-Flag Buildings + Emergency Dispatch SLA */}
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="glass-card space-y-2 rounded-3xl p-5">
+                    <h3 className="font-serif-display text-base font-extrabold text-[#240436]">
+                      🚩 Red-Flag Buildings
+                    </h3>
+                    <p className="text-xs font-bold text-red-700">
+                      Top Shortage Buildings:{' '}
+                      {report.redFlagBuildings.topShortageBuildings.length > 0
+                        ? report.redFlagBuildings.topShortageBuildings
+                            .map((b) => `Bldg #${b.buildingNo} (${b.alarmsCount} alarms)`)
+                            .join(', ')
+                        : 'None today'}
+                    </p>
+                    <p className="text-xs font-bold text-amber-800">
+                      High Wastage (&gt;15%):{' '}
+                      {report.redFlagBuildings.highWastageBuildings.length > 0
+                        ? report.redFlagBuildings.highWastageBuildings
+                            .map((b) => `Bldg #${b.buildingNo} (${b.wastePct}%${b.reason ? ` • ${b.reason}` : ''})`)
+                            .join(', ')
+                        : 'None today'}
+                    </p>
+                  </div>
+
+                  <div className="glass-card space-y-2 rounded-3xl p-5">
+                    <h3 className="font-serif-display text-base font-extrabold text-[#240436]">
+                      🚨 Emergency Dispatch SLA
+                    </h3>
+                    <p className="text-xs font-semibold text-slate-700">
+                      Alarms Raised: <strong>{report.emergencySla.totalAlarms}</strong> • Avg Delivery Time:{' '}
+                      <strong>{report.emergencySla.avgDeliveryLabel}</strong> • Delayed:{' '}
+                      <strong className="text-red-700">{report.emergencySla.delayedCount}</strong>
+                    </p>
+                    <p className="text-xs font-extrabold text-emerald-800">
+                      ⭐ Star Staff of the Day:{' '}
+                      {report.emergencySla.starStaff
+                        ? `${report.emergencySla.starStaff.name} (${report.emergencySla.starStaff.count} transfers)`
+                        : 'No transfers logged yet'}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Section 4: Hajji Review Scorecard + Urgent Follow-Up List */}
+                <div className="glass-card space-y-3 rounded-3xl p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="font-serif-display text-base font-extrabold text-[#240436]">
+                      ⭐ Hajji Review Scorecard ({report.reviewScorecard.totalReviews} Reviews)
+                    </h3>
+                    <div className="flex gap-2 text-xs font-extrabold">
+                      <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-emerald-900">
+                        A: {report.reviewScorecard.grades.A}
+                      </span>
+                      <span className="rounded-full bg-blue-100 px-2.5 py-0.5 text-blue-900">
+                        B: {report.reviewScorecard.grades.B}
+                      </span>
+                      <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-amber-900">
+                        C: {report.reviewScorecard.grades.C}
+                      </span>
+                      <span className="rounded-full bg-red-100 px-2.5 py-0.5 text-red-900">
+                        D: {report.reviewScorecard.grades.D}
+                      </span>
+                    </div>
+                  </div>
+                  {report.reviewScorecard.urgentFollowUps.length > 0 ? (
+                    <div className="space-y-1.5">
+                      <p className="text-xs font-extrabold text-red-700">
+                        Urgent Morning Follow-Up List (Grade C &amp; D):
+                      </p>
+                      {report.reviewScorecard.urgentFollowUps.map((r) => (
+                        <div
+                          key={r.id}
+                          className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs"
+                        >
+                          <strong>Grade {r.grade}</strong> • Bldg #{String(r.buildingNo).padStart(2, '0')} •{' '}
+                          Cover {r.coverId} • <strong>{r.personName}</strong>: {r.description}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs font-semibold text-emerald-700">
+                      Zero Grade C/D complaints requiring morning follow-up!
+                    </p>
+                  )}
+                </div>
+
+                {/* Section 5: Tomorrow's Kitchen Indent Preview */}
+                <div className="rounded-3xl bg-[#240436] p-5 text-white">
+                  <p className="text-xs font-extrabold uppercase text-[#FBBF24]">
+                    🍳 Tomorrow&apos;s Kitchen Indent Preview ({report.tomorrowIndentPreview.tomorrowDay} Lunch)
+                  </p>
+                  <p className="mt-1 font-serif-display text-xl font-extrabold">
+                    {report.tomorrowIndentPreview.totalPax.toLocaleString()} Pax •{' '}
+                    {report.tomorrowIndentPreview.trays} Trays • {report.tomorrowIndentPreview.degs} Degs •{' '}
+                    {report.tomorrowIndentPreview.rotiPackets} Rumali Roti Packets
+                  </p>
+                </div>
+              </div>
+            );
+          })()}
         </section>
       </div>
     </div>

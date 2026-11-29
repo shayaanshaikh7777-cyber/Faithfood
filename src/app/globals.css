@@ -121,6 +121,26 @@ dialog::backdrop {
   animation: marquee 34s linear infinite;
 }
 
+@media print {
+  header,
+  nav,
+  aside,
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #160222 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .glass-card {
+    box-shadow: none !important;
+    border: 1px solid #d4c4a8 !important;
+    break-inside: avoid;
+  }
+}
+
 .animate-marquee:hover {
   animation-play-state: paused;
 }

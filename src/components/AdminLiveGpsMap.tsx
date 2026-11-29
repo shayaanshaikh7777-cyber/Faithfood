@@ -20,6 +20,8 @@ import {
 import { useFaithFood } from '@/context/FaithFoodContext';
 import { useCmsConfig } from '@/hooks/useCmsConfig';
 import { formatDistanceLabel, haversineMeters } from '@/lib/seedData';
+import { getActiveClaims, isAlertDelivered } from '@/lib/alertUtils';
+import { computeRoleEtaMinutes, getGoogleMapsNavUrl, getGpsFreshness } from '@/lib/gpsUtils';
 import { getSupabaseClient } from '@/lib/supabase';
 import { EmergencyAlert, StaffMember } from '@/types/faithfood';
 
@@ -44,6 +46,14 @@ declare global {
           setMap: (m: unknown) => void;
           addListener: (ev: string, cb: () => void) => void;
         };
+        Polyline: new (opts: Record<string, unknown>) => {
+          setMap: (m: unknown) => void;
+        };
+        InfoWindow: new (opts?: Record<string, unknown>) => {
+          setContent: (html: string) => void;
+          open: (map: unknown, anchor?: unknown) => void;
+          close: () => void;
+        };
         SymbolPath: { CIRCLE: unknown };
       };
     };
@@ -60,6 +70,15 @@ export function AdminLiveGpsMap({ onToast }: AdminLiveGpsMapProps) {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<InstanceType<NonNullable<Window['google']>['maps']['Map']> | null>(null);
   const markersRef = useRef<Array<{ setMap: (m: unknown) => void }>>([]);
+  const polylinesRef = useRef<Array<{ setMap: (m: unknown) => void }>>([]);
+  const infoWindowRef = useRef<InstanceType<NonNullable<Window['google']>['maps']['InfoWindow']> | null>(null);
+  const [nowMs, setNowMs] = useState<number>(0);
+
+  useEffect(() => {
+    Promise.resolve().then(() => setNowMs(Date.now()));
+    const id = setInterval(() => setNowMs(Date.now()), 5000);
+    return () => clearInterval(id);
+  }, []);
 
   const [keyInput, setKeyInput] = useState<string>(cms.googleMapsApiKey || '');
   const [showKey, setShowKey] = useState(false);
@@ -85,7 +104,7 @@ export function AdminLiveGpsMap({ onToast }: AdminLiveGpsMapProps) {
 
   // Active emergency alerts with live requester GPS coordinates
   const activeSosAlerts = useMemo(
-    () => state.alerts.filter((a) => a.status !== 'Delivered'),
+    () => state.alerts.filter((a) => !isAlertDelivered(a.status)),
     [state.alerts]
   );
 
@@ -104,10 +123,17 @@ export function AdminLiveGpsMap({ onToast }: AdminLiveGpsMapProps) {
     const supabase = getSupabaseClient();
     if (!supabase) return;
     const ch = supabase
-      .channel('admin-staff-locations-realtime')
+      .channel('admin-gps-realtime-all')
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'staff_locations' },
+        () => {
+          refreshState();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'emergency_alerts' },
         () => {
           refreshState();
         }
@@ -179,23 +205,40 @@ export function AdminLiveGpsMap({ onToast }: AdminLiveGpsMapProps) {
 
     markersRef.current.forEach((m) => m.setMap(null));
     markersRef.current = [];
+    polylinesRef.current.forEach((p) => p.setMap(null));
+    polylinesRef.current = [];
+
+    if (!infoWindowRef.current) {
+      infoWindowRef.current = new gmaps.InfoWindow();
+    }
 
     const bounds = new gmaps.LatLngBounds();
     let pointCount = 0;
 
-    // 1. Online Non-Admin Staff & Riders (Green = Available, Amber = Delivering Shortage)
+    // Track which staff are currently IN_TRANSIT on an active alert
+    const inTransitStaffIds = new Set<string>();
+    activeSosAlerts.forEach((a) => {
+      getActiveClaims(a).forEach((c) => {
+        if (c.status === 'IN_TRANSIT') inTransitStaffIds.add(c.staff_id);
+      });
+    });
+
+    // 1. Online Non-Admin Staff & Riders (Green = Free Supervisor, Blue = Free Van/Rider, Amber = Delivering)
     onlineNonAdminStaff.forEach((s) => {
       const pos = { lat: s.lat, lng: s.lng };
       bounds.extend(pos);
       pointCount += 1;
 
-      const color = s.status === 'Delivering Shortage' ? '#F59E0B' : '#10B981';
+      const isDelivering = s.status === 'Delivering Shortage' || inTransitStaffIds.has(s.id);
+      const isVanOrRider = s.role === 'Central Kitchen Head' || s.role === 'Delivery Rider';
+      const color = isDelivering ? '#F59E0B' : isVanOrRider ? '#2563EB' : '#10B981';
+
       const marker = new gmaps.Marker({
         position: pos,
         map: mapInstanceRef.current,
         title: `${s.name} (${s.role}) • ${s.phone}`,
         label: {
-          text: s.name.split(' ')[0],
+          text: isVanOrRider ? `🚐 ${s.name.split(' ')[0]}` : s.name.split(' ')[0],
           color: '#FFFFFF',
           fontSize: '10px',
           fontWeight: 'bold',
@@ -212,11 +255,32 @@ export function AdminLiveGpsMap({ onToast }: AdminLiveGpsMapProps) {
       marker.addListener('click', () => {
         setSelectedStaff(s);
         setSelectedAlert(null);
+        const freshness = getGpsFreshness(s.updatedAt, nowMs);
+        const batColor = s.batteryPct < 15 ? '#DC2626' : '#047857';
+        const sosDist = primarySos
+          ? haversineMeters(
+              s.lat,
+              s.lng,
+              primarySos.requesterLat ?? state.buildings.find((b) => b.buildingNo === primarySos.buildingNo)?.lat ?? 21.4045,
+              primarySos.requesterLng ?? state.buildings.find((b) => b.buildingNo === primarySos.buildingNo)?.lng ?? 39.8732
+            )
+          : null;
+        const etaMins = sosDist !== null ? computeRoleEtaMinutes(sosDist, s.role) : null;
+        infoWindowRef.current?.setContent(
+          `<div style="font-family:sans-serif;font-size:12px;line-height:1.4;min-width:190px;">
+            <strong style="color:#240436;">${s.name}</strong><br/>
+            <span style="color:#531274;">${s.role}</span><br/>
+            <span>${freshness.label}</span> • <strong style="color:${batColor};">🔋 ${s.batteryPct}%</strong><br/>
+            ${sosDist !== null ? `<span>📍 ${formatDistanceLabel(sosDist)} from SOS (ETA ~${etaMins}m)</span><br/>` : ''}
+            <a href="tel:${s.phone}" style="color:#059669;font-weight:bold;">📞 Call ${s.phone}</a>
+          </div>`
+        );
+        infoWindowRef.current?.open(mapInstanceRef.current, marker);
       });
       markersRef.current.push(marker);
     });
 
-    // 2. Flashing Red SOS Pins for Active Emergency Requesters
+    // 2. Flashing Red SOS Pins + Live Convergence Polylines
     activeSosAlerts.forEach((alert) => {
       const bldgFallback = state.buildings.find((b) => b.buildingNo === alert.buildingNo);
       const reqLat = alert.requesterLat ?? bldgFallback?.lat ?? 21.4045;
@@ -247,8 +311,38 @@ export function AdminLiveGpsMap({ onToast }: AdminLiveGpsMapProps) {
       marker.addListener('click', () => {
         setSelectedAlert(alert);
         setSelectedStaff(null);
+        infoWindowRef.current?.setContent(
+          `<div style="font-family:sans-serif;font-size:12px;line-height:1.4;min-width:200px;">
+            <strong style="color:#DC2626;">🚨 SHORTAGE AT BLDG #${alert.buildingNo}</strong><br/>
+            <span>${alert.itemName}</span><br/>
+            <span style="color:#531274;">By: ${alert.triggeredBy}</span>
+          </div>`
+        );
+        infoWindowRef.current?.open(mapInstanceRef.current, marker);
       });
       markersRef.current.push(marker);
+
+      // Draw Live Convergence Polyline from every IN_TRANSIT supplier to this Red SOS pin
+      const activeClaims = getActiveClaims(alert);
+      activeClaims.forEach((claim) => {
+        if (claim.status !== 'IN_TRANSIT') return;
+        const supplier = onlineNonAdminStaff.find(
+          (st) => st.id === claim.staff_id || st.assignedBuilding === claim.staff_building
+        );
+        if (!supplier) return;
+        const line = new gmaps.Polyline({
+          path: [
+            { lat: supplier.lat, lng: supplier.lng },
+            { lat: reqLat, lng: reqLng },
+          ],
+          geodesic: true,
+          strokeColor: '#F59E0B',
+          strokeOpacity: 0.85,
+          strokeWeight: 4,
+          map: mapInstanceRef.current,
+        });
+        polylinesRef.current.push(line);
+      });
     });
 
     if (pointCount > 1) {
@@ -263,7 +357,7 @@ export function AdminLiveGpsMap({ onToast }: AdminLiveGpsMapProps) {
       mapInstanceRef.current.setCenter(only);
       mapInstanceRef.current.setZoom(15);
     }
-  }, [mapsReady, authError, onlineNonAdminStaff, activeSosAlerts, state.buildings]);
+  }, [mapsReady, authError, onlineNonAdminStaff, activeSosAlerts, state.buildings, primarySos, nowMs]);
 
   const handleSaveKey = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -525,14 +619,28 @@ export function AdminLiveGpsMap({ onToast }: AdminLiveGpsMapProps) {
             </div>
           )}
 
-          {selectedStaff && (
+          {selectedStaff && (() => {
+            const freshness = getGpsFreshness(selectedStaff.updatedAt, nowMs);
+            const sosDist = primarySos
+              ? haversineMeters(selectedStaff.lat, selectedStaff.lng, sosLat, sosLng)
+              : null;
+            const roleEta = sosDist !== null ? computeRoleEtaMinutes(sosDist, selectedStaff.role) : null;
+            return (
             <div className="glass-card space-y-3 rounded-3xl border-2 border-[#F39C12] p-4">
               <div className="flex items-center justify-between">
                 <span className="rounded-full bg-[#240436] px-2.5 py-0.5 text-[10px] font-extrabold text-[#FBBF24]">
                   {selectedStaff.role}
                 </span>
-                <span className="text-[11px] font-bold text-emerald-700">
-                  {selectedStaff.lastSeen}
+                <span
+                  className={`text-[11px] font-bold ${
+                    freshness.level === 'live'
+                      ? 'text-emerald-700'
+                      : freshness.level === 'weak'
+                      ? 'text-amber-700'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  {freshness.label}
                 </span>
               </div>
               <div>
@@ -542,9 +650,21 @@ export function AdminLiveGpsMap({ onToast }: AdminLiveGpsMapProps) {
                 <p className="text-xs font-semibold text-[#531274]">
                   📱 {selectedStaff.phone} • {selectedStaff.status}
                 </p>
-                <p className="mt-1 flex items-center gap-1 text-[11px] text-slate-600">
-                  <BatteryCharging className="h-3.5 w-3.5 text-emerald-600" />
-                  {selectedStaff.batteryPct}% • ({selectedStaff.lat.toFixed(4)}, {selectedStaff.lng.toFixed(4)})
+                <p className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
+                  <BatteryCharging
+                    className={`h-3.5 w-3.5 ${
+                      selectedStaff.batteryPct < 15 ? 'text-red-600' : 'text-emerald-600'
+                    }`}
+                  />
+                  <span className={selectedStaff.batteryPct < 15 ? 'font-extrabold text-red-600' : ''}>
+                    {selectedStaff.batteryPct}%
+                  </span>
+                  • ({selectedStaff.lat.toFixed(4)}, {selectedStaff.lng.toFixed(4)})
+                  {sosDist !== null && roleEta !== null && (
+                    <span className="font-bold text-[#3B0A54]">
+                      • {formatDistanceLabel(sosDist)} from SOS (~{roleEta}m ETA)
+                    </span>
+                  )}
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -556,13 +676,17 @@ export function AdminLiveGpsMap({ onToast }: AdminLiveGpsMapProps) {
                   Call
                 </a>
                 <a
-                  href={`https://www.google.com/maps/dir/?api=1&destination=${selectedStaff.lat},${selectedStaff.lng}`}
+                  href={getGoogleMapsNavUrl(
+                    primarySos ? sosLat : selectedStaff.lat,
+                    primarySos ? sosLng : selectedStaff.lng,
+                    selectedStaff.role
+                  )}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1 rounded-xl bg-[#F4EFE6] px-3 py-1.5 text-xs font-extrabold text-[#240436]"
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
-                  Directions
+                  Open Google Maps Navigation
                 </a>
                 <button
                   type="button"
@@ -570,11 +694,12 @@ export function AdminLiveGpsMap({ onToast }: AdminLiveGpsMapProps) {
                   className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl bg-[#240436] px-3 py-1.5 text-xs font-extrabold text-[#FBBF24]"
                 >
                   <MapPin className="h-3.5 w-3.5" />
-                  Assign to SOS
+                  Assign to Active Shortage
                 </button>
               </div>
             </div>
-          )}
+            );
+          })()}
 
           <div className="glass-card max-h-[280px] space-y-2 overflow-y-auto rounded-3xl p-4">
             <h3 className="font-serif-display text-sm font-extrabold text-[#240436]">

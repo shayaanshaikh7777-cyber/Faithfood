@@ -2,15 +2,24 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { INITIAL_STATE } from '@/lib/seedData';
-import { clearOfflineQueue, enqueueOfflineItem, getOfflineQueue } from '@/lib/offlineQueue';
+import {
+  enqueueOfflineItem,
+  generateDeterministicUuid,
+  getOfflineQueue,
+  removeOfflineItem,
+  sortQueueByPriority,
+} from '@/lib/offlineQueue';
 import { getSupabaseClient } from '@/lib/supabase';
 import {
   AlertStatus,
   CmsConfig,
   EmergencyAlert,
   FaithFoodState,
+  HajjModeConfig,
   InventoryRecord,
   MealType,
+  OfflineQueueItem,
+  PaxRatios,
   ReviewGrade,
   ReviewLanguage,
   StaffMember,
@@ -27,6 +36,7 @@ type ActionPayload =
   | {
       type: 'CLAIM_ALERT';
       alertId: string;
+      claimedByStaffId?: string;
       claimedByBuilding: number;
       claimedByStaff: string;
       claimedByPhone?: string;
@@ -34,9 +44,18 @@ type ActionPayload =
       claimedQty: number;
       etaMinutes: number;
     }
+  | { type: 'RELEASE_CLAIM'; alertId: string; claimId: string }
   | { type: 'ASSIGN_ALERT'; alertId: string; staffId: string; staffName: string }
   | { type: 'UPDATE_ALERT_STATUS'; alertId: string; status: AlertStatus }
   | { type: 'UPSERT_INVENTORY'; record: InventoryRecord }
+  | { type: 'UPDATE_PAX_RATIOS'; paxRatios: PaxRatios }
+  | {
+      type: 'DISPATCH_KITCHEN_PAX';
+      buildingNo: number;
+      mealType: MealType;
+      pax: number;
+      dispatchedBy?: string;
+    }
   | {
       type: 'SUBMIT_REVIEW_BATCH';
       coverId: string;
@@ -64,9 +83,26 @@ type ActionPayload =
       lng?: number;
       isOnlineDuty?: boolean;
       assignedBuilding?: number;
+      batteryPct?: number;
+      accuracyMeters?: number;
     }
   | { type: 'UPDATE_BUILDING_COORDS'; buildingNo: number; lat: number; lng: number }
   | { type: 'TOGGLE_MINA_PAUSE'; active: boolean }
+  | { type: 'UPDATE_HAJJ_MODE'; hajjMode: HajjModeConfig }
+  | {
+      type: 'TOGGLE_BUILDING_AWAY';
+      buildingNo: number;
+      awayMadinah: boolean;
+      awayStartDate?: string;
+      awayEndDate?: string;
+    }
+  | {
+      type: 'TOGGLE_COVER_AWAY';
+      coverId: string;
+      awayMadinah: boolean;
+      arrivalDate?: string;
+      departureDate?: string;
+    }
   | {
       type: 'UPDATE_COVER_PACKAGE';
       coverId: string;
@@ -101,7 +137,9 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
   const [pendingOfflineCount, setPendingOfflineCount] = useState<number>(0);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [lastSyncNotice, setLastSyncNotice] = useState<string | null>(null);
+  const [staleOfflineAlerts, setStaleOfflineAlerts] = useState<Array<OfflineQueueItem & { ageMins: number }>>([]);
   const channelRef = useRef<BroadcastChannel | null>(null);
+  const simulatedOfflineRef = useRef<boolean>(false);
 
   const persistLocal = useCallback((next: FaithFoodState) => {
     try {
@@ -127,14 +165,41 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
 
   const syncOfflineQueueNow = useCallback(async () => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-    const queue = await getOfflineQueue();
-    if (queue.length === 0) {
+    const rawQueue = await getOfflineQueue();
+    if (rawQueue.length === 0) {
       setPendingOfflineCount(0);
       return;
     }
+
+    const sorted = sortQueueByPriority(rawQueue);
+    const fifteenMinsMs = 15 * 60 * 1000;
+    const nowMs = Date.now();
+
+    const readyToFlush: OfflineQueueItem[] = [];
+    const staleAlerts: Array<OfflineQueueItem & { ageMins: number }> = [];
+
+    for (const item of sorted) {
+      const payload = item.payload as ActionPayload;
+      const ageMs = nowMs - new Date(item.createdAt).getTime();
+      if (payload?.type === 'TRIGGER_ALERT' && ageMs > fifteenMinsMs) {
+        staleAlerts.push({ ...item, ageMins: Math.max(16, Math.round(ageMs / 60000)) });
+      } else {
+        readyToFlush.push(item);
+      }
+    }
+
+    if (staleAlerts.length > 0) {
+      setStaleOfflineAlerts(staleAlerts);
+    }
+
+    if (readyToFlush.length === 0) {
+      setPendingOfflineCount(rawQueue.length);
+      return;
+    }
+
     setIsSyncing(true);
     try {
-      const actions = queue.map((q) => q.payload as ActionPayload);
+      const actions = readyToFlush.map((q) => q.payload as ActionPayload);
       const res = await fetch('/api/state', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -142,8 +207,11 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
       });
       if (res.ok) {
         const updated = (await res.json()) as FaithFoodState;
-        await clearOfflineQueue();
-        setPendingOfflineCount(0);
+        for (const flushed of readyToFlush) {
+          await removeOfflineItem(flushed.id);
+        }
+        const remaining = await getOfflineQueue();
+        setPendingOfflineCount(remaining.length);
         setState(updated);
         persistLocal(updated);
         setLastSyncNotice(`Synced ${actions.length} offline item(s)`);
@@ -156,6 +224,34 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
       setIsSyncing(false);
     }
   }, [persistLocal]);
+
+  const resolveStaleOfflineAlert = useCallback(
+    async (itemId: string, sendNow: boolean) => {
+      const item = staleOfflineAlerts.find((x) => x.id === itemId);
+      if (!item) return;
+      if (sendNow) {
+        try {
+          const res = await fetch('/api/state', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(item.payload),
+          });
+          if (res.ok) {
+            const updated = (await res.json()) as FaithFoodState;
+            setState(updated);
+            persistLocal(updated);
+          }
+        } catch {
+          return;
+        }
+      }
+      await removeOfflineItem(itemId);
+      setStaleOfflineAlerts((prev) => prev.filter((x) => x.id !== itemId));
+      const remaining = await getOfflineQueue();
+      setPendingOfflineCount(remaining.length);
+    },
+    [staleOfflineAlerts, persistLocal]
+  );
 
   useEffect(() => {
     // Load cached state asynchronously to avoid synchronous setState in effect
@@ -202,6 +298,13 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
       }
     }, 5000);
 
+    // 15-second background connectivity heartbeat to auto-flush IndexedDB outbox
+    const heartbeatId = setInterval(() => {
+      if (navigator.onLine && !simulatedOfflineRef.current) {
+        syncOfflineQueueNow();
+      }
+    }, 15000);
+
     // Optional Supabase Realtime Subscription (faith_food_state + emergency_alerts)
     const supabase = getSupabaseClient();
     const realtimeChannel = supabase
@@ -232,6 +335,7 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       clearInterval(pollId);
+      clearInterval(heartbeatId);
       channelRef.current?.close();
       if (supabase && realtimeChannel) {
         supabase.removeChannel(realtimeChannel);
@@ -247,6 +351,68 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
         return { ...prev, menu: action.menu };
       case 'TRIGGER_ALERT':
         return { ...prev, alerts: [action.alert, ...prev.alerts] };
+      case 'CLAIM_ALERT': {
+        const claimedAt = new Date().toISOString();
+        return {
+          ...prev,
+          alerts: prev.alerts.map((a) => {
+            if (a.id !== action.alertId) return a;
+            const total = a.totalQuantity ?? a.shortageQty;
+            const prevClaims = a.claims || [];
+            const newClaim = {
+              claim_id: `CLM-OFF-${Date.now().toString().slice(-5)}`,
+              staff_id: action.claimedByStaffId || `BLDG-${action.claimedByBuilding}`,
+              staff_name: action.claimedByStaff,
+              staff_phone: action.claimedByPhone || '',
+              staff_building: action.claimedByBuilding,
+              qty: action.claimedQty,
+              eta_minutes: action.etaMinutes,
+              claimed_at: claimedAt,
+              status: 'IN_TRANSIT' as const,
+            };
+            const updatedClaims = [...prevClaims, newClaim];
+            const claimedQty = updatedClaims
+              .filter((c) => c.status !== 'RELEASED')
+              .reduce((sum, c) => sum + c.qty, 0);
+            const remaining = Math.max(0, total - claimedQty);
+            return {
+              ...a,
+              claims: updatedClaims,
+              claimedQuantity: claimedQty,
+              claimedQty,
+              remainingQty: remaining,
+              status: remaining <= 0 ? ('FULLY_CLAIMED' as const) : ('PARTIALLY_CLAIMED' as const),
+              claimedByStaff: action.claimedByStaff,
+              claimedByBuilding: action.claimedByBuilding,
+              etaMinutes: action.etaMinutes,
+              claimedAt,
+            };
+          }),
+        };
+      }
+      case 'RELEASE_CLAIM': {
+        return {
+          ...prev,
+          alerts: prev.alerts.map((a) => {
+            if (a.id !== action.alertId) return a;
+            const total = a.totalQuantity ?? a.shortageQty;
+            const updatedClaims = (a.claims || []).map((c) =>
+              c.claim_id === action.claimId ? { ...c, status: 'RELEASED' as const } : c
+            );
+            const active = updatedClaims.filter((c) => c.status !== 'RELEASED');
+            const claimedQty = active.reduce((sum, c) => sum + c.qty, 0);
+            const remaining = Math.max(0, total - claimedQty);
+            return {
+              ...a,
+              claims: updatedClaims,
+              claimedQuantity: claimedQty,
+              claimedQty,
+              remainingQty: remaining,
+              status: claimedQty <= 0 ? ('UNCLAIMED' as const) : ('PARTIALLY_CLAIMED' as const),
+            };
+          }),
+        };
+      }
       case 'SUBMIT_REVIEW_BATCH': {
         const now = new Date().toISOString();
         const cleanNames = action.names.map((n) => n.trim()).filter(Boolean);
@@ -285,6 +451,7 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
 
   const setSimulatedOffline = useCallback(
     (val: boolean) => {
+      simulatedOfflineRef.current = val;
       setSimulatedOfflineState(val);
       if (!val && typeof navigator !== 'undefined' && navigator.onLine) {
         syncOfflineQueueNow();
@@ -306,7 +473,11 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
             : action.type === 'SUBMIT_REVIEW_BATCH'
             ? 'review'
             : 'cms';
-        await enqueueOfflineItem({ type: queueType, payload: action });
+        const deterministicId =
+          action.type === 'TRIGGER_ALERT'
+            ? action.alert.id
+            : generateDeterministicUuid();
+        await enqueueOfflineItem({ id: deterministicId, type: queueType, payload: action });
         const q = await getOfflineQueue();
         setPendingOfflineCount(q.length);
         setState((prev) => {
@@ -365,6 +536,41 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
       }}
     >
       {children}
+      {staleOfflineAlerts[0] && (() => {
+        const stale = staleOfflineAlerts[0];
+        const stalePayload = stale.payload as Extract<ActionPayload, { type: 'TRIGGER_ALERT' }>;
+        const ageMins = stale.ageMins;
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+            <div className="w-full max-w-md rounded-3xl border-2 border-amber-400 bg-white p-5 shadow-2xl">
+              <h3 className="font-serif-display text-base font-extrabold text-[#240436]">
+                Stale Offline Shortage Request ({ageMins} mins old)
+              </h3>
+              <p className="mt-2 text-xs font-semibold text-slate-700">
+                This shortage request (<strong>{stalePayload.alert.itemName}</strong> for Building #
+                {stalePayload.alert.buildingNo}) is <strong>{ageMins} mins old</strong>. Do you still
+                want to send the alarm now, or cancel it?
+              </p>
+              <div className="mt-4 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => resolveStaleOfflineAlert(stale.id, false)}
+                  className="flex-1 rounded-xl border border-slate-300 bg-slate-100 py-2.5 text-xs font-extrabold text-slate-700"
+                >
+                  Cancel &amp; Discard
+                </button>
+                <button
+                  type="button"
+                  onClick={() => resolveStaleOfflineAlert(stale.id, true)}
+                  className="flex-1 rounded-xl bg-red-600 py-2.5 text-xs font-extrabold text-white hover:bg-red-700"
+                >
+                  Send Alarm Now
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </FaithFoodContext.Provider>
   );
 }

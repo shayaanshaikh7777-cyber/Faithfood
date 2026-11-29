@@ -333,17 +333,37 @@ export const INITIAL_ALERTS: EmergencyAlert[] = [
   {
     id: 'ALT-1001',
     buildingNo: 7,
+    requesterStaffId: 'SUP07',
+    requesterName: 'Building 7 Supervisor',
+    requesterBuilding: 7,
+    dayOfWeek: 'Sunday',
     mealType: 'Lunch',
-    itemName: 'Rumali Roti',
+    itemName: '60 pcs Rumali Roti',
     shortageQty: 60,
+    totalQuantity: 60,
     unit: 'pcs',
+    claimedQuantity: 40,
     remainingQty: 20,
+    claims: [
+      {
+        claim_id: 'CLM-1001-1',
+        staff_id: 'SUP05',
+        staff_name: 'Nadeem Sayyed',
+        staff_phone: '+966 55 100 2005',
+        staff_building: 5,
+        qty: 40,
+        eta_minutes: 6,
+        claimed_at: new Date(Date.now() - 3 * 60 * 1000).toISOString(),
+        status: 'IN_TRANSIT',
+      },
+    ],
     urgency: 'High',
-    status: 'Claimed',
+    status: 'PARTIALLY_CLAIMED',
     triggeredBy: 'Building 7 Supervisor',
     triggeredAt: new Date(Date.now() - 12 * 60 * 1000).toISOString(),
     claimedByBuilding: 5,
     claimedByStaff: 'Nadeem Sayyed',
+    claimedByPhone: '+966 55 100 2005',
     claimedQty: 40,
     etaMinutes: 6,
     assignedStaffId: 'VAN02',
@@ -426,16 +446,23 @@ export const INITIAL_COVER_PACKAGES: CoverPackageRecord[] = [
   },
 ];
 
+export const DEFAULT_PAX_RATIOS = {
+  traySabziPax: 40,
+  degBiryaniPax: 80,
+  packetRotiCount: 50,
+  packetRotiPax: 20,
+};
+
 export const INITIAL_INVENTORY: InventoryRecord[] = INITIAL_BUILDINGS.slice(0, 12).map((b) => ({
   buildingNo: b.buildingNo,
   mealType: 'Lunch',
   date: new Date().toISOString().slice(0, 10),
   activeHajjis: b.activeHajjis,
-  dispatchedQty: Math.round(b.activeHajjis * 0.35),
-  emergencyInQty: b.buildingNo === 7 ? 40 : 0,
-  emergencyOutQty: b.buildingNo === 5 ? 40 : 0,
-  leftoverWastageQty: (b.buildingNo % 4) + 1,
-  unit: 'kg',
+  dispatchedQty: b.activeHajjis,
+  emergencyInQty: b.buildingNo === 7 ? 20 : 0,
+  emergencyOutQty: b.buildingNo === 5 ? 20 : 0,
+  leftoverWastageQty: (b.buildingNo % 4) * 3,
+  unit: 'Pax',
 }));
 
 export const INITIAL_REVIEWS: HajjiReview[] = [
@@ -531,6 +558,7 @@ export const INITIAL_STATE: FaithFoodState = {
   reviews: INITIAL_REVIEWS,
   coverPackages: INITIAL_COVER_PACKAGES,
   minaPauseActive: false,
+  paxRatios: DEFAULT_PAX_RATIOS,
   lastUpdated: new Date().toISOString(),
 };
 

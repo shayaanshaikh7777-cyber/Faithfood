@@ -18,6 +18,7 @@ export interface MenuDish {
   name: string;
   description?: string;
   tag?: 'Signature' | 'High Protein' | 'Light' | 'Beverage';
+  demandType?: 'Regular' | 'High-Demand';
 }
 
 export type WeeklyMenu = Record<DayOfWeek, Record<MealType, MenuDish[]>>;
@@ -92,6 +93,9 @@ export interface BuildingInfo {
   lng: number;
   latOffset: number; // normalized 0-100 map X coordinate
   lngOffset: number; // normalized 0-100 map Y coordinate
+  awayMadinah?: boolean;
+  awayStartDate?: string;
+  awayEndDate?: string;
 }
 
 export type StaffRole =
@@ -117,11 +121,34 @@ export interface StaffMember {
   mapY: number; // 0-100
   vehicle?: string;
   batteryPct: number;
+  accuracyMeters?: number;
   lastSeen: string;
+  updatedAt?: string;
 }
 
-export type AlertStatus = 'Unclaimed' | 'Claimed' | 'Assigned' | 'In Transit' | 'Delivered';
+export type AlertStatus =
+  | 'UNCLAIMED'
+  | 'PARTIALLY_CLAIMED'
+  | 'FULLY_CLAIMED'
+  | 'DELIVERED'
+  | 'Unclaimed'
+  | 'Claimed'
+  | 'Assigned'
+  | 'In Transit'
+  | 'Delivered';
 export type AlertUrgency = 'Critical' | 'High';
+
+export interface AlertClaim {
+  claim_id: string;
+  staff_id: string;
+  staff_name: string;
+  staff_phone: string;
+  staff_building: number;
+  qty: number;
+  eta_minutes: number;
+  claimed_at: string;
+  status: 'IN_TRANSIT' | 'DELIVERED' | 'RELEASED';
+}
 
 export interface ShortageItemEntry {
   name: string;
@@ -133,6 +160,7 @@ export interface EmergencyAlert {
   id: string;
   buildingNo: number;
   requesterStaffId?: string;
+  requesterName?: string;
   requesterBuilding?: number;
   requesterLat?: number;
   requesterLng?: number;
@@ -140,10 +168,14 @@ export interface EmergencyAlert {
   mealType: MealType;
   itemName: string;
   shortageQty: number;
+  totalQuantity?: number;
   unit: string;
   platesCount?: number;
   items?: ShortageItemEntry[];
   remainingQty: number;
+  claimedQuantity?: number;
+  claims?: AlertClaim[];
+  voiceNoteData?: string;
   urgency: AlertUrgency;
   status: AlertStatus;
   triggeredBy: string;
@@ -169,6 +201,30 @@ export interface CoverPackageRecord {
   packageType: '₹42,000 India Booking' | '₹47,000 Saudi Booking';
   paymentStatus: '50% Advance' | 'Paid';
   tiffinStatus: 'Issued' | 'Pending';
+  arrivalDate?: string;
+  departureDate?: string;
+  awayMadinah?: boolean;
+}
+
+export interface HajjModeConfig {
+  active: boolean;
+  startDate?: string;
+  endDate?: string;
+  resumePct: 0 | 50 | 100;
+  stayBackByBuilding: Record<number, number>;
+}
+
+export type LeftoverReason =
+  | 'Hajji Haram mein the'
+  | 'Late Delivery'
+  | 'Taste/Spice Issue'
+  | 'Kitchen se zyada aaya';
+
+export interface PaxRatios {
+  traySabziPax: number;
+  degBiryaniPax: number;
+  packetRotiCount: number;
+  packetRotiPax: number;
 }
 
 export interface InventoryRecord {
@@ -181,6 +237,10 @@ export interface InventoryRecord {
   emergencyOutQty: number;
   leftoverWastageQty: number;
   unit: string;
+  leftoverReason?: LeftoverReason;
+  leftoverPhotoUrl?: string;
+  dispatchedAt?: string;
+  dispatchedBy?: string;
 }
 
 export interface HajjiReview {
@@ -218,5 +278,7 @@ export interface FaithFoodState {
   reviews: HajjiReview[];
   coverPackages: CoverPackageRecord[];
   minaPauseActive: boolean;
+  hajjMode?: HajjModeConfig;
+  paxRatios?: PaxRatios;
   lastUpdated: string;
 }
