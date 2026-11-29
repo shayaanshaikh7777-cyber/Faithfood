@@ -78,7 +78,7 @@ export function Navbar() {
             {!isOnline ? <WifiOff className="h-4 w-4" /> : <Wifi className="h-4 w-4" />}
             <span>
               {!isOnline
-                ? `Offline Mode Active — ${pendingOfflineCount} item(s) saved locally, will auto-sync on reconnect`
+                ? `Offline Queued — Auto-Syncing (${pendingOfflineCount} item(s) saved locally)`
                 : pendingOfflineCount > 0
                 ? `${pendingOfflineCount} offline item(s) pending sync`
                 : lastSyncNotice}

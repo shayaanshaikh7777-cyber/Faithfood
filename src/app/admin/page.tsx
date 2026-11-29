@@ -9,9 +9,8 @@ import {
   BatteryCharging,
   Calculator,
   CheckCircle2,
-  ClipboardCopy,
   Clock,
-  ExternalLink,
+  Download,
   Eye,
   EyeOff,
   FileSpreadsheet,
@@ -41,6 +40,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { SupervisorQrCards } from '@/components/SupervisorQrCards';
 import { useFaithFood } from '@/context/FaithFoodContext';
 import {
   DAYS_OF_WEEK,
@@ -57,6 +57,7 @@ import {
   DayOfWeek,
   MealType,
   MenuDish,
+  ReviewGrade,
   WeeklyMenu,
 } from '@/types/faithfood';
 
@@ -141,8 +142,10 @@ export default function MasterAdminPage() {
   // Tab 5: GPS State
   const [targetGpsBuilding, setTargetGpsBuilding] = useState(7);
 
-  // Tab 6: Supervisor QR & WhatsApp Report
-  const [qrSupCode, setQrSupCode] = useState('SUP01');
+  // Tab 6: Reviews Filter & WhatsApp Report
+  const [revBldgFilter, setRevBldgFilter] = useState<number | 'ALL'>('ALL');
+  const [revGradeFilter, setRevGradeFilter] = useState<ReviewGrade | 'ALL'>('ALL');
+  const [revCoverSearch, setRevCoverSearch] = useState('');
   const [reportText, setReportText] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -246,6 +249,42 @@ export default function MasterAdminPage() {
     );
   }, [state.coverPackages, coverSearch]);
 
+  const filteredReviews = useMemo(() => {
+    const q = revCoverSearch.trim().toLowerCase();
+    return state.reviews.filter((r) => {
+      const matchBldg = revBldgFilter === 'ALL' || r.buildingNo === revBldgFilter;
+      const matchGrade = revGradeFilter === 'ALL' || r.grade === revGradeFilter;
+      const matchCover =
+        !q || r.coverId.toLowerCase().includes(q) || r.personName.toLowerCase().includes(q);
+      return matchBldg && matchGrade && matchCover;
+    });
+  }, [state.reviews, revBldgFilter, revGradeFilter, revCoverSearch]);
+
+  const handleExportReviewsCsv = () => {
+    const headers = ['ID', 'Cover ID', 'Building', 'Person Name', 'Person Index', 'Total Persons', 'Grade', 'Meal', 'Language', 'Description', 'Created At'];
+    const rows = filteredReviews.map((r) => [
+      r.id,
+      r.coverId,
+      r.buildingNo,
+      `"${r.personName.replace(/"/g, '""')}"`,
+      r.personIndex,
+      r.totalPersonsInCover,
+      r.grade,
+      r.mealType,
+      r.language,
+      `"${r.description.replace(/"/g, '""')}"`,
+      r.createdAt,
+    ]);
+    const csv = [headers.join(','), ...rows.map((row) => row.join(','))].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'faithfood-hajji-reviews.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const unclaimedAlerts = state.alerts.filter((a) => a.status === 'Unclaimed');
 
   if (!authenticated) {
@@ -314,11 +353,6 @@ export default function MasterAdminPage() {
     { id: 'gps', label: 'Live GPS Map', icon: <MapPin className="h-4 w-4" /> },
     { id: 'reviews', label: 'Reviews, QR & WhatsApp', icon: <QrCode className="h-4 w-4" /> },
   ];
-
-  const qrLink =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/review?sup=${qrSupCode}`
-      : `/review?sup=${qrSupCode}`;
 
   return (
     <div className="min-h-screen bg-[#FAF8F5]">
@@ -1547,52 +1581,14 @@ export default function MasterAdminPage() {
           {/* TAB 6: HAJJI REVIEWS, SUPERVISOR QR GENERATOR & WHATSAPP REPORT */}
           {activeTab === 'reviews' && (
             <div className="space-y-6">
-              <div className="glass-card space-y-3 rounded-3xl p-6">
-                <h2 className="font-serif-display text-lg font-extrabold text-[#240436]">
-                  Supervisor QR Review Link Generator
-                </h2>
-                <div className="flex flex-wrap items-center gap-3">
-                  <select
-                    aria-label="Supervisor Code"
-                    value={qrSupCode}
-                    onChange={(e) => setQrSupCode(e.target.value)}
-                    className="rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-bold"
-                  >
-                    {Array.from({ length: 30 }, (_, i) => `SUP${String(i + 1).padStart(2, '0')}`).map((code) => (
-                      <option key={code} value={code}>
-                        {code} (Building #{Number(code.slice(3))})
-                      </option>
-                    ))}
-                  </select>
-                  <code className="flex-1 truncate rounded-xl bg-[#F4EFE6] px-3 py-2 text-xs font-bold text-[#240436]">
-                    {qrLink}
-                  </code>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await navigator.clipboard.writeText(qrLink);
-                      setCopiedKey('qr');
-                      setTimeout(() => setCopiedKey(null), 2000);
-                    }}
-                    className="inline-flex items-center gap-1 rounded-xl bg-[#240436] px-3.5 py-2 text-xs font-extrabold text-[#FBBF24]"
-                  >
-                    <ClipboardCopy className="h-3.5 w-3.5" />
-                    {copiedKey === 'qr' ? 'Copied!' : 'Copy QR URL'}
-                  </button>
-                  <Link
-                    href={`/review?sup=${qrSupCode}`}
-                    className="inline-flex items-center gap-1 rounded-xl bg-[#FBBF24] px-3.5 py-2 text-xs font-extrabold text-[#160222]"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    Open
-                  </Link>
-                </div>
-              </div>
+              {/* Printable Supervisor QR Code Cards */}
+              <SupervisorQrCards />
 
-              <div className="glass-card space-y-3 rounded-3xl p-6">
+              {/* 1-Click Daily WhatsApp Report */}
+              <div className="glass-card space-y-3 rounded-3xl p-6 print:hidden">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="font-serif-display text-lg font-extrabold text-[#240436]">
-                    1-Click Daily WhatsApp Report
+                    1-Click Daily Admin WhatsApp Summary Report
                   </h3>
                   <button
                     type="button"
@@ -1600,7 +1596,7 @@ export default function MasterAdminPage() {
                     className="inline-flex items-center gap-1.5 rounded-xl bg-[#240436] px-4 py-2 text-xs font-extrabold text-[#FBBF24]"
                   >
                     <MessageCircle className="h-4 w-4" />
-                    Generate Report
+                    Generate Daily Report
                   </button>
                 </div>
                 {reportText && (
@@ -1621,7 +1617,7 @@ export default function MasterAdminPage() {
                         }}
                         className="rounded-xl bg-[#FBBF24] px-4 py-2 text-xs font-extrabold text-[#160222]"
                       >
-                        {copiedKey === 'wa' ? 'Copied!' : 'Copy Report'}
+                        {copiedKey === 'wa' ? 'Copied!' : 'Copy / Send to WhatsApp'}
                       </button>
                       <a
                         href={`https://wa.me/?text=${encodeURIComponent(reportText)}`}
@@ -1629,56 +1625,119 @@ export default function MasterAdminPage() {
                         rel="noopener noreferrer"
                         className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white"
                       >
-                        Share on WhatsApp
+                        Open WhatsApp
                       </a>
                     </div>
                   </>
                 )}
               </div>
 
-              <div className="glass-card space-y-3 rounded-3xl p-6">
-                <h3 className="font-serif-display text-lg font-extrabold text-[#240436]">
-                  Moderate Hajji Reviews ({state.reviews.length})
-                </h3>
-                {state.reviews.map((rev) => (
-                  <div
-                    key={rev.id}
-                    className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-3.5 ${
-                      rev.hidden ? 'bg-slate-100 opacity-60' : 'border-[#E8DEC8] bg-white'
-                    }`}
-                  >
-                    <div className="max-w-xl text-xs">
-                      <p className="font-extrabold text-[#240436]">
-                        {rev.personName} • Bldg #{rev.buildingNo} • {rev.coverId} • Grade {rev.grade}
-                      </p>
-                      <p className="mt-0.5 text-slate-600">{rev.description}</p>
-                    </div>
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          dispatchAction({ type: 'MODERATE_REVIEW', reviewId: rev.id, pinned: !rev.pinned })
-                        }
-                        className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold ${
-                          rev.pinned ? 'bg-[#FBBF24] text-[#160222]' : 'bg-[#F4EFE6] text-[#240436]'
-                        }`}
-                      >
-                        <Pin className="h-3 w-3" />
-                        {rev.pinned ? 'Pinned' : 'Pin'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          dispatchAction({ type: 'MODERATE_REVIEW', reviewId: rev.id, hidden: !rev.hidden })
-                        }
-                        className="inline-flex items-center gap-1 rounded-lg bg-[#F4EFE6] px-2.5 py-1 text-xs font-bold text-[#240436]"
-                      >
-                        {rev.hidden ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
-                        {rev.hidden ? 'Unhide' : 'Hide'}
-                      </button>
-                    </div>
+              {/* Auto-Split Reviews Dashboard + Filters + CSV Export */}
+              <div className="glass-card space-y-4 rounded-3xl p-6 print:hidden">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-serif-display text-lg font-extrabold text-[#240436]">
+                      Auto-Split Hajji Reviews Dashboard ({filteredReviews.length})
+                    </h3>
+                    <p className="text-xs text-[#531274]">
+                      Filterable by Building (#01–#30), Cover ID, and Grade (A/B/C/D)
+                    </p>
                   </div>
-                ))}
+                  <button
+                    type="button"
+                    onClick={handleExportReviewsCsv}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#240436] px-4 py-2 text-xs font-extrabold text-[#FBBF24]"
+                  >
+                    <Download className="h-4 w-4" />
+                    Export CSV
+                  </button>
+                </div>
+
+                <div className="grid gap-2 sm:grid-cols-3">
+                  <div className="relative">
+                    <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="search"
+                      placeholder="Search Cover ID or Name..."
+                      value={revCoverSearch}
+                      onChange={(e) => setRevCoverSearch(e.target.value)}
+                      className="w-full rounded-xl border border-[#E8DEC8] bg-white py-2 pl-9 pr-3 text-xs font-bold"
+                    />
+                  </div>
+                  <select
+                    aria-label="Filter by Building"
+                    value={revBldgFilter}
+                    onChange={(e) =>
+                      setRevBldgFilter(e.target.value === 'ALL' ? 'ALL' : Number(e.target.value))
+                    }
+                    className="rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-bold"
+                  >
+                    <option value="ALL">All 30 Buildings</option>
+                    {state.buildings.map((b) => (
+                      <option key={b.buildingNo} value={b.buildingNo}>
+                        Building #{String(b.buildingNo).padStart(2, '0')}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Filter by Grade"
+                    value={revGradeFilter}
+                    onChange={(e) => setRevGradeFilter(e.target.value as ReviewGrade | 'ALL')}
+                    className="rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-bold"
+                  >
+                    <option value="ALL">All Grades (A / B / C / D)</option>
+                    <option value="A">Grade A — Excellent</option>
+                    <option value="B">Grade B — Good</option>
+                    <option value="C">Grade C — Average</option>
+                    <option value="D">Grade D — Can Do Better</option>
+                  </select>
+                </div>
+
+                <div className="space-y-2.5">
+                  {filteredReviews.map((rev) => (
+                    <div
+                      key={rev.id}
+                      className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-3.5 ${
+                        rev.hidden ? 'bg-slate-100 opacity-60' : 'border-[#E8DEC8] bg-white'
+                      }`}
+                    >
+                      <div className="max-w-xl text-xs">
+                        <p className="font-extrabold text-[#240436]">
+                          {rev.personName}{' '}
+                          <span className="font-normal text-[#531274]">
+                            (Person {rev.personIndex} of {rev.totalPersonsInCover})
+                          </span>{' '}
+                          • Bldg #{String(rev.buildingNo).padStart(2, '0')} • {rev.coverId} • Grade {rev.grade}
+                        </p>
+                        <p className="mt-0.5 text-slate-600">{rev.description}</p>
+                      </div>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            dispatchAction({ type: 'MODERATE_REVIEW', reviewId: rev.id, pinned: !rev.pinned })
+                          }
+                          className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold ${
+                            rev.pinned ? 'bg-[#FBBF24] text-[#160222]' : 'bg-[#F4EFE6] text-[#240436]'
+                          }`}
+                        >
+                          <Pin className="h-3 w-3" />
+                          {rev.pinned ? 'Pinned' : 'Pin'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            dispatchAction({ type: 'MODERATE_REVIEW', reviewId: rev.id, hidden: !rev.hidden })
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg bg-[#F4EFE6] px-2.5 py-1 text-xs font-bold text-[#240436]"
+                        >
+                          {rev.hidden ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                          {rev.hidden ? 'Unhide' : 'Hide'}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
           )}

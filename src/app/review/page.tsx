@@ -132,6 +132,8 @@ const SPEECH_LOCALES = [
 function ReviewFormInner() {
   const searchParams = useSearchParams();
   const supervisorCode = searchParams.get('sup') || 'SUP01';
+  const bldgParam = Number(searchParams.get('bldg'));
+  const initialBldg = bldgParam >= 1 && bldgParam <= 30 ? bldgParam : 1;
   const { state, dispatchAction } = useFaithFood();
 
   const [lang, setLang] = useState<ReviewLanguage>('en');
@@ -144,7 +146,7 @@ function ReviewFormInner() {
     });
   }, []);
   const [coverId, setCoverId] = useState('');
-  const [buildingNo, setBuildingNo] = useState<number>(1);
+  const [buildingNo, setBuildingNo] = useState<number>(initialBldg);
   const [personCount, setPersonCount] = useState<number>(1);
   const [names, setNames] = useState<string[]>(['']);
   const [grade, setGrade] = useState<ReviewGrade>('A');
