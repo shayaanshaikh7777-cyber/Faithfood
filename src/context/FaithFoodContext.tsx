@@ -3,6 +3,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { INITIAL_STATE } from '@/lib/seedData';
 import { clearOfflineQueue, enqueueOfflineItem, getOfflineQueue } from '@/lib/offlineQueue';
+import { getSupabaseClient } from '@/lib/supabase';
 import {
   AlertStatus,
   CmsConfig,
@@ -197,11 +198,33 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
       }
     }, 5000);
 
+    // Optional Supabase Realtime Subscription
+    const supabase = getSupabaseClient();
+    const realtimeChannel = supabase
+      ? supabase
+          .channel('faith-food-global-realtime')
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'faith_food_state', filter: 'id=eq.global' },
+            (payload) => {
+              const nextState = (payload.new as { state?: FaithFoodState } | null)?.state;
+              if (nextState) {
+                setState(nextState);
+                persistLocal(nextState);
+              }
+            }
+          )
+          .subscribe()
+      : null;
+
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       clearInterval(pollId);
       channelRef.current?.close();
+      if (supabase && realtimeChannel) {
+        supabase.removeChannel(realtimeChannel);
+      }
     };
   }, [persistLocal, refreshState, syncOfflineQueueNow]);
 

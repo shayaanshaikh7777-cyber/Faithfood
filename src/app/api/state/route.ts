@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { readServerState, writeServerState } from '@/lib/serverStore';
+import { fetchSupabaseState, pushSupabaseState } from '@/lib/supabase';
 import { INITIAL_STATE } from '@/lib/seedData';
 import {
   AlertStatus,
@@ -16,6 +17,11 @@ import {
 } from '@/types/faithfood';
 
 export async function GET() {
+  const supaState = await fetchSupabaseState();
+  if (supaState) {
+    writeServerState(supaState);
+    return NextResponse.json(supaState);
+  }
   const state = readServerState();
   return NextResponse.json(state);
 }
@@ -325,7 +331,7 @@ function applyAction(state: FaithFoodState, action: ActionPayload): { state: Fai
 export async function POST(req: NextRequest) {
   try {
     const body = (await req.json()) as ActionPayload | { type: 'SYNC_BATCH'; actions: ActionPayload[] };
-    let current = readServerState();
+    let current = (await fetchSupabaseState()) || readServerState();
 
     if (body.type === 'SYNC_BATCH') {
       for (const act of body.actions) {
@@ -335,6 +341,7 @@ export async function POST(req: NextRequest) {
         }
       }
       const saved = writeServerState(current);
+      await pushSupabaseState(saved);
       return NextResponse.json(saved);
     }
 
@@ -343,6 +350,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: res.error }, { status: 409 });
     }
     const saved = writeServerState(res.state);
+    await pushSupabaseState(saved);
     return NextResponse.json(saved);
   } catch (err) {
     return NextResponse.json(
