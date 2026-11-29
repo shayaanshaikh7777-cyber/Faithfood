@@ -1,0 +1,188 @@
+export type MealType = 'Breakfast' | 'Lunch' | 'Evening Refreshment' | 'Dinner';
+
+export type DayOfWeek =
+  | 'Sunday'
+  | 'Monday'
+  | 'Tuesday'
+  | 'Wednesday'
+  | 'Thursday'
+  | 'Friday'
+  | 'Saturday';
+
+export type ReviewGrade = 'A' | 'B' | 'C' | 'D';
+
+export type ReviewLanguage = 'en' | 'hi' | 'ur' | 'ar';
+
+export interface MenuDish {
+  id: string;
+  name: string;
+  description?: string;
+  tag?: 'Signature' | 'High Protein' | 'Light' | 'Beverage';
+}
+
+export type WeeklyMenu = Record<DayOfWeek, Record<MealType, MenuDish[]>>;
+
+export interface OfficeLocation {
+  id: string;
+  label: string;
+  country: 'India' | 'Saudi Arabia';
+  address: string;
+  phone: string;
+}
+
+export interface TeamMember {
+  id: string;
+  name: string;
+  role: string;
+  badge?: string;
+}
+
+export interface SaudiPartner {
+  id: string;
+  name: string;
+  city: string;
+  role: string;
+  verified: boolean;
+}
+
+export interface CmsConfig {
+  brandName: string;
+  logoUrl: string;
+  logoText: string;
+  logoShape: 'rounded' | 'circle' | 'square';
+  logoSize: number;
+  primaryColor: string;
+  accentColor: string;
+  heroHeadline: string;
+  heroSubheadline: string;
+  heroTagline: string;
+  secondaryTagline: string;
+  announcementTicker: string;
+  heroBadgeText: string;
+  heroPromoImageUrl: string;
+  minaPauseNotice: string;
+  credentialRef: string;
+  tiffinFeatureText: string;
+  email: string;
+  website: string;
+  phones: string[];
+  offices: OfficeLocation[];
+  team: TeamMember[];
+  partners: SaudiPartner[];
+  bankDetails: {
+    bankName: string;
+    accountName: string;
+    accountNumber: string;
+    ifscOrIban: string;
+  };
+}
+
+export interface BuildingInfo {
+  buildingNo: number;
+  name: string;
+  zone: string;
+  supervisorId: string;
+  supervisorName: string;
+  activeHajjis: number;
+  coverIdsCount: number;
+  latOffset: number; // normalized 0-100 map X coordinate
+  lngOffset: number; // normalized 0-100 map Y coordinate
+}
+
+export interface StaffMember {
+  id: string;
+  name: string;
+  role: 'Supervisor' | 'Kitchen Van' | 'Rider';
+  phone: string;
+  status: 'Available' | 'Delivering Shortage' | 'At Building';
+  assignedBuilding?: number;
+  mapX: number; // 0-100
+  mapY: number; // 0-100
+  vehicle?: string;
+  batteryPct: number;
+  lastSeen: string;
+}
+
+export type AlertStatus = 'Unclaimed' | 'Claimed' | 'In Transit' | 'Delivered';
+export type AlertUrgency = 'Critical' | 'High';
+
+export interface EmergencyAlert {
+  id: string;
+  buildingNo: number;
+  mealType: MealType;
+  itemName: string;
+  shortageQty: number;
+  unit: string;
+  remainingQty: number;
+  urgency: AlertUrgency;
+  status: AlertStatus;
+  triggeredBy: string;
+  triggeredAt: string;
+  claimedByBuilding?: number;
+  claimedByStaff?: string;
+  claimedQty?: number;
+  etaMinutes?: number;
+  assignedStaffId?: string;
+  assignedStaffName?: string;
+  notes?: string;
+}
+
+export interface CoverPackageRecord {
+  coverId: string;
+  headName: string;
+  buildingNo: number;
+  groupSize: number;
+  packageType: '₹42,000 India Booking' | '₹47,000 Saudi Booking';
+  paymentStatus: '50% Advance' | 'Paid';
+  tiffinStatus: 'Issued' | 'Pending';
+}
+
+export interface InventoryRecord {
+  buildingNo: number;
+  mealType: MealType;
+  date: string;
+  activeHajjis: number;
+  dispatchedQty: number;
+  emergencyInQty: number;
+  emergencyOutQty: number;
+  leftoverWastageQty: number;
+  unit: string;
+}
+
+export interface HajjiReview {
+  id: string;
+  coverId: string;
+  buildingNo: number;
+  personName: string;
+  personIndex: number;
+  totalPersonsInCover: number;
+  grade: ReviewGrade;
+  description: string;
+  language: ReviewLanguage;
+  supervisorCode?: string;
+  mealType: MealType;
+  createdAt: string;
+  pinned?: boolean;
+  hidden?: boolean;
+}
+
+export interface OfflineQueueItem {
+  id: string;
+  type: 'alert' | 'inventory' | 'review' | 'cms';
+  payload: unknown;
+  createdAt: string;
+  retries: number;
+}
+
+export interface FaithFoodState {
+  cms: CmsConfig;
+  menu: WeeklyMenu;
+  buildings: BuildingInfo[];
+  staff: StaffMember[];
+  alerts: EmergencyAlert[];
+  inventory: InventoryRecord[];
+  reviews: HajjiReview[];
+  coverPackages: CoverPackageRecord[];
+  minaPauseActive: boolean;
+  lastUpdated: string;
+}
