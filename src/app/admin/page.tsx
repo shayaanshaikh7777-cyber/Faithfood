@@ -1,0 +1,1167 @@
+'use client';
+
+import React, { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import {
+  AlertTriangle,
+  BatteryCharging,
+  Building2,
+  Calculator,
+  CheckCircle2,
+  ClipboardCopy,
+  Clock,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  FileSpreadsheet,
+  Flame,
+  Lock,
+  LogOut,
+  MapPin,
+  MessageCircle,
+  Navigation,
+  Package,
+  PackageCheck,
+  PauseCircle,
+  Pin,
+  PlayCircle,
+  Plus,
+  QrCode,
+  Radio,
+  RotateCcw,
+  Save,
+  Search,
+  Settings,
+  ShieldCheck,
+  Trash2,
+  Truck,
+  Users,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { useFaithFood } from '@/context/FaithFoodContext';
+import {
+  DAYS_OF_WEEK,
+  getCurrentDayName,
+  getCurrentMealType,
+  MEAL_TYPES,
+  QUICK_SHORTAGE_ITEMS,
+} from '@/lib/seedData';
+import { generateWhatsAppDailyReport } from '@/lib/whatsappReport';
+import { emergencySiren } from '@/lib/audioSiren';
+import {
+  AlertStatus,
+  AlertUrgency,
+  CmsConfig,
+  DayOfWeek,
+  MealType,
+  MenuDish,
+  WeeklyMenu,
+} from '@/types/faithfood';
+
+type AdminTab = 'cms' | 'emergency' | 'inventory' | 'headcount' | 'gps' | 'reviews';
+
+const ADMIN_PIN = process.env.NEXT_PUBLIC_ADMIN_PIN || '7860';
+const SESSION_KEY = 'ffi_admin_authenticated_v1';
+
+function EscalationTimer({ triggeredAt, status }: { triggeredAt: string; status: AlertStatus }) {
+  const [nowMs, setNowMs] = useState<number>(0);
+
+  useEffect(() => {
+    Promise.resolve().then(() => setNowMs(Date.now()));
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  if (status !== 'Unclaimed') {
+    return <span className="text-[11px] font-bold text-emerald-700">Claimed / Resolved</span>;
+  }
+  if (nowMs === 0) return <span className="text-[11px] text-slate-500">02:00</span>;
+
+  const elapsedSec = Math.max(0, Math.floor((nowMs - new Date(triggeredAt).getTime()) / 1000));
+  const remainingSec = 120 - elapsedSec;
+
+  if (remainingSec <= 0) {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-red-700 px-2 py-0.5 text-[10px] font-extrabold text-white animate-pulse">
+        <Clock className="h-3 w-3" />
+        ESCALATED (+{Math.abs(remainingSec)}s)
+      </span>
+    );
+  }
+
+  const mm = String(Math.floor(remainingSec / 60)).padStart(2, '0');
+  const ss = String(remainingSec % 60).padStart(2, '0');
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-950">
+      <Clock className="h-3 w-3" />
+      Escalates in {mm}:{ss}
+    </span>
+  );
+}
+
+export default function MasterAdminPage() {
+  const { state, dispatchAction, isOnline, pendingOfflineCount } = useFaithFood();
+
+  // Auth State
+  const [authenticated, setAuthenticated] = useState(false);
+  const [pinInput, setPinInput] = useState('');
+  const [pinError, setPinError] = useState<string | null>(null);
+
+  const [activeTab, setActiveTab] = useState<AdminTab>('cms');
+  const [toast, setToast] = useState<string | null>(null);
+
+  // Tab 1: CMS State
+  const [cmsDraft, setCmsDraft] = useState<CmsConfig>(state.cms);
+  const [menuDraft, setMenuDraft] = useState<WeeklyMenu>(state.menu);
+  const [editDay, setEditDay] = useState<DayOfWeek>('Sunday');
+  const [editMeal, setEditMeal] = useState<MealType>('Lunch');
+  const [newDishName, setNewDishName] = useState('');
+
+  // Tab 2: Emergency State
+  const [sirenTesting, setSirenTesting] = useState(false);
+  const [alertBuilding, setAlertBuilding] = useState(1);
+  const [alertItem, setAlertItem] = useState('Rumali Roti');
+  const [alertQty, setAlertQty] = useState(100);
+  const [alertUnit, setAlertUnit] = useState('pcs');
+  const [alertUrgency, setAlertUrgency] = useState<AlertUrgency>('Critical');
+
+  // Tab 3: Inventory State
+  const [invBuilding, setInvBuilding] = useState(1);
+  const [invMeal, setInvMeal] = useState<MealType>('Lunch');
+  const [invDispatched, setInvDispatched] = useState(65);
+  const [invWastage, setInvWastage] = useState(2);
+
+  // Tab 4: Cover ID Search
+  const [coverSearch, setCoverSearch] = useState('');
+
+  // Tab 5: GPS State
+  const [targetGpsBuilding, setTargetGpsBuilding] = useState(7);
+
+  // Tab 6: Supervisor QR & WhatsApp Report
+  const [qrSupCode, setQrSupCode] = useState('SUP01');
+  const [reportText, setReportText] = useState('');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    Promise.resolve().then(() => {
+      if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(SESSION_KEY) === 'true') {
+        setAuthenticated(true);
+      }
+      setInvMeal(getCurrentMealType());
+    });
+  }, []);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 3500);
+  };
+
+  const handleLogin = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (pinInput.trim() === ADMIN_PIN) {
+      setAuthenticated(true);
+      setPinError(null);
+      sessionStorage.setItem(SESSION_KEY, 'true');
+    } else {
+      setPinError('Invalid Admin PIN. Default demo PIN is 7860.');
+    }
+  };
+
+  const handleLogout = () => {
+    sessionStorage.removeItem(SESSION_KEY);
+    setAuthenticated(false);
+    setPinInput('');
+  };
+
+  const indentMetrics = useMemo(() => {
+    const totalHajjis = state.buildings.reduce((s, b) => s + b.activeHajjis, 0);
+    const loggedHajjis = state.inventory.reduce((s, r) => s + r.activeHajjis, 0) || 1;
+    const totalConsumed = state.inventory.reduce(
+      (s, r) => s + Math.max(0, r.dispatchedQty + r.emergencyInQty - r.emergencyOutQty - r.leftoverWastageQty),
+      0
+    );
+    const perHeadKg = totalConsumed > 0 ? totalConsumed / loggedHajjis : 0.34;
+    const recommendedTomorrowKg = state.minaPauseActive ? 0 : Math.round(totalHajjis * perHeadKg * 1.03);
+    const totalWastage = state.inventory.reduce((s, r) => s + r.leftoverWastageQty, 0);
+    const totalDispatched = state.inventory.reduce((s, r) => s + r.dispatchedQty, 0) || 1;
+    return {
+      totalHajjis,
+      perHeadGrams: Math.round(perHeadKg * 1000),
+      recommendedTomorrowKg,
+      wastagePct: ((totalWastage / totalDispatched) * 100).toFixed(1),
+    };
+  }, [state.buildings, state.inventory, state.minaPauseActive]);
+
+  const filteredCovers = useMemo(() => {
+    const q = coverSearch.trim().toLowerCase();
+    return state.coverPackages.filter(
+      (c) => !q || c.coverId.toLowerCase().includes(q) || c.headName.toLowerCase().includes(q)
+    );
+  }, [state.coverPackages, coverSearch]);
+
+  // PIN Login Gate
+  if (!authenticated) {
+    return (
+      <div className="islamic-pattern flex min-h-[82vh] items-center justify-center px-4 py-12">
+        <div className="glass-purple w-full max-w-md rounded-3xl p-8 text-white shadow-2xl">
+          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[#F39C12] text-[#160222] shadow-lg">
+            <Lock className="h-7 w-7" />
+          </div>
+          <h1 className="text-center font-serif-display text-2xl font-extrabold text-[#FBBF24]">
+            Master Admin Command Center
+          </h1>
+          <p className="mt-1 text-center text-xs text-[#F4EFE6]">
+            Faith Food Industries • 30-Building Operations &amp; CMS
+          </p>
+
+          <form onSubmit={handleLogin} className="mt-6 space-y-4">
+            <div>
+              <label htmlFor="admin-pin" className="mb-1.5 block text-xs font-bold text-[#E8DEC8]">
+                Enter Admin PIN (Default: 7860)
+              </label>
+              <input
+                id="admin-pin"
+                type="password"
+                inputMode="numeric"
+                required
+                autoFocus
+                placeholder="••••"
+                value={pinInput}
+                onChange={(e) => setPinInput(e.target.value)}
+                className="min-h-[48px] w-full rounded-xl border border-[#FBBF24]/40 bg-[#160222] px-4 py-3 text-center text-lg font-extrabold tracking-[0.4em] text-[#FBBF24]"
+              />
+            </div>
+            {pinError && <p className="text-center text-xs font-bold text-rose-300">{pinError}</p>}
+            <button
+              type="submit"
+              className="w-full rounded-xl bg-gradient-to-r from-[#FBBF24] to-[#F39C12] py-3.5 text-sm font-extrabold text-[#160222] shadow-lg hover:opacity-95"
+            >
+              Unlock Admin Command Center
+            </button>
+          </form>
+
+          <div className="mt-5 flex items-center justify-between border-t border-white/10 pt-4 text-xs text-[#E8DEC8]">
+            <Link href="/" className="hover:text-[#FBBF24]">
+              ← Back to Public Site
+            </Link>
+            <Link href="/staff" className="font-bold text-[#FBBF24] hover:underline">
+              Staff Field App →
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const tabs: { id: AdminTab; label: string; icon: React.ReactNode; badge?: number }[] = [
+    { id: 'cms', label: 'Website & Menu CMS', icon: <Settings className="h-4 w-4" /> },
+    {
+      id: 'emergency',
+      label: 'Emergency & Alarm',
+      icon: <AlertTriangle className="h-4 w-4" />,
+      badge: state.alerts.filter((a) => a.status !== 'Delivered').length,
+    },
+    { id: 'inventory', label: 'Inventory & Wastage', icon: <FileSpreadsheet className="h-4 w-4" /> },
+    { id: 'headcount', label: 'Headcount & 5-Day Mode', icon: <Users className="h-4 w-4" /> },
+    { id: 'gps', label: 'Live GPS Map', icon: <MapPin className="h-4 w-4" /> },
+    { id: 'reviews', label: 'Reviews, QR & WhatsApp', icon: <QrCode className="h-4 w-4" /> },
+  ];
+
+  const qrLink =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/review?sup=${qrSupCode}`
+      : `/review?sup=${qrSupCode}`;
+
+  return (
+    <div className="min-h-screen bg-[#FAF8F5]">
+      {/* Admin Top Header */}
+      <div className="bg-[#240436] px-4 py-4 text-white shadow-lg sm:px-6">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3">
+          <div>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F39C12] px-3 py-0.5 text-[10px] font-extrabold text-[#160222]">
+              <ShieldCheck className="h-3.5 w-3.5" />
+              MASTER ADMIN COMMAND CENTER
+            </span>
+            <h1 className="mt-1 font-serif-display text-xl font-extrabold text-white sm:text-2xl">
+              Faith Food Industries — Azizia 30-Building Control
+            </h1>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-xl bg-white/10 px-3 py-1.5 text-xs font-bold">
+              {isOnline ? '🟢 Online Sync' : `🟡 Offline (${pendingOfflineCount})`}
+            </span>
+            <Link
+              href="/staff"
+              className="rounded-xl border border-[#FBBF24]/40 px-3 py-1.5 text-xs font-bold text-[#FBBF24] hover:bg-white/10"
+            >
+              Staff Field App →
+            </Link>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600/90 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Logout
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="mx-auto grid max-w-7xl gap-6 px-4 py-6 sm:px-6 lg:grid-cols-12">
+        {/* Sidebar Navigation */}
+        <aside className="space-y-2 lg:col-span-3">
+          <div className="rounded-3xl bg-[#240436] p-3 text-white shadow-xl">
+            {tabs.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setActiveTab(t.id)}
+                className={`mb-1 flex w-full items-center justify-between rounded-2xl px-3.5 py-3 text-left text-xs font-bold transition ${
+                  activeTab === t.id
+                    ? 'bg-[#F39C12] text-[#160222] shadow'
+                    : 'text-[#F4EFE6] hover:bg-white/10'
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  {t.icon}
+                  {t.label}
+                </span>
+                {t.badge !== undefined && t.badge > 0 && (
+                  <span className="rounded-full bg-red-600 px-2 py-0.5 text-[10px] font-extrabold text-white">
+                    {t.badge}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+        </aside>
+
+        {/* Main Panel Content */}
+        <section className="space-y-6 lg:col-span-9">
+          {toast && (
+            <div
+              role="status"
+              className="flex items-center gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-900"
+            >
+              <CheckCircle2 className="h-5 w-5 text-emerald-600" />
+              {toast}
+            </div>
+          )}
+
+          {/* TAB 1: WEBSITE & MENU CMS */}
+          {activeTab === 'cms' && (
+            <div className="space-y-6">
+              <div className="glass-card space-y-4 rounded-3xl p-6">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h2 className="font-serif-display text-xl font-extrabold text-[#240436]">
+                    Public Website Content &amp; Branding CMS
+                  </h2>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        dispatchAction({ type: 'RESET_DEMO' });
+                        showToast('Restored default CMS & demo data.');
+                      }}
+                      className="inline-flex items-center gap-1 rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-bold text-[#240436]"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Reset Defaults
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await dispatchAction({ type: 'UPDATE_CMS', cms: cmsDraft });
+                        showToast('Website CMS changes published live!');
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#240436] px-4 py-2 text-xs font-extrabold text-[#FBBF24]"
+                    >
+                      <Save className="h-4 w-4" />
+                      Publish CMS
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-[#3B0A54]">Hero Main Headline</label>
+                    <input
+                      type="text"
+                      value={cmsDraft.heroHeadline}
+                      onChange={(e) => setCmsDraft({ ...cmsDraft, heroHeadline: e.target.value })}
+                      className="w-full rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-[#3B0A54]">Top Notice Ticker</label>
+                    <input
+                      type="text"
+                      value={cmsDraft.announcementTicker}
+                      onChange={(e) => setCmsDraft({ ...cmsDraft, announcementTicker: e.target.value })}
+                      className="w-full rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="mb-1 block text-xs font-bold text-[#3B0A54]">Hero Royal Sub-Tagline</label>
+                    <input
+                      type="text"
+                      value={cmsDraft.secondaryTagline}
+                      onChange={(e) => setCmsDraft({ ...cmsDraft, secondaryTagline: e.target.value })}
+                      className="w-full rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-sm"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* 7-Day Menu Editor */}
+              <div className="glass-card space-y-4 rounded-3xl p-6">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-serif-display text-lg font-extrabold text-[#240436]">
+                    7-Day Menu Editor
+                  </h3>
+                  <div className="flex gap-2">
+                    <select
+                      aria-label="Day"
+                      value={editDay}
+                      onChange={(e) => setEditDay(e.target.value as DayOfWeek)}
+                      className="rounded-xl border border-[#E8DEC8] bg-white px-3 py-1.5 text-xs font-bold"
+                    >
+                      {DAYS_OF_WEEK.map((d) => (
+                        <option key={d} value={d}>
+                          {d}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="Meal"
+                      value={editMeal}
+                      onChange={(e) => setEditMeal(e.target.value as MealType)}
+                      className="rounded-xl border border-[#E8DEC8] bg-white px-3 py-1.5 text-xs font-bold"
+                    >
+                      {MEAL_TYPES.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!newDishName.trim()) return;
+                    const dish: MenuDish = { id: `d-${Date.now()}`, name: newDishName.trim() };
+                    const next: WeeklyMenu = {
+                      ...menuDraft,
+                      [editDay]: {
+                        ...menuDraft[editDay],
+                        [editMeal]: [...menuDraft[editDay][editMeal], dish],
+                      },
+                    };
+                    setMenuDraft(next);
+                    setNewDishName('');
+                    await dispatchAction({ type: 'UPDATE_MENU', menu: next });
+                    showToast(`Added ${dish.name} to ${editDay} ${editMeal}`);
+                  }}
+                  className="flex gap-2"
+                >
+                  <input
+                    type="text"
+                    required
+                    placeholder="Add new dish name..."
+                    value={newDishName}
+                    onChange={(e) => setNewDishName(e.target.value)}
+                    className="flex-1 rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-sm"
+                  />
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1 rounded-xl bg-[#240436] px-4 py-2 text-xs font-extrabold text-[#FBBF24]"
+                  >
+                    <Plus className="h-4 w-4" />
+                    Add Dish
+                  </button>
+                </form>
+
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {menuDraft[editDay][editMeal].map((dish) => (
+                    <div
+                      key={dish.id}
+                      className="flex items-center justify-between rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-bold"
+                    >
+                      <span>{dish.name}</span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const next: WeeklyMenu = {
+                            ...menuDraft,
+                            [editDay]: {
+                              ...menuDraft[editDay],
+                              [editMeal]: menuDraft[editDay][editMeal].filter((d) => d.id !== dish.id),
+                            },
+                          };
+                          setMenuDraft(next);
+                          await dispatchAction({ type: 'UPDATE_MENU', menu: next });
+                        }}
+                        className="text-rose-600 hover:text-rose-800"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: EMERGENCY SHORTAGE & LOUD ALARM CONTROL */}
+          {activeTab === 'emergency' && (
+            <div className="space-y-6">
+              <div className="glass-card flex flex-wrap items-center justify-between gap-3 rounded-3xl p-5">
+                <div>
+                  <h2 className="font-serif-display text-xl font-extrabold text-[#240436]">
+                    30-Building Emergency Shortage &amp; Siren Control
+                  </h2>
+                  <p className="text-xs text-[#531274]">
+                    2-minute auto-escalation timer • Admin override reassignment • Web Audio siren
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (sirenTesting) {
+                      emergencySiren.stop();
+                      setSirenTesting(false);
+                    } else {
+                      emergencySiren.start();
+                      setSirenTesting(true);
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-extrabold ${
+                    sirenTesting ? 'bg-red-600 text-white animate-pulse' : 'bg-[#240436] text-[#FBBF24]'
+                  }`}
+                >
+                  {sirenTesting ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+                  {sirenTesting ? 'Stop Test Siren' : 'Test Priority Siren'}
+                </button>
+              </div>
+
+              {/* Admin Quick Trigger */}
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  await dispatchAction({
+                    type: 'TRIGGER_ALERT',
+                    alert: {
+                      id: `ALT-${Date.now().toString().slice(-5)}`,
+                      buildingNo: alertBuilding,
+                      mealType: getCurrentMealType(),
+                      itemName: alertItem,
+                      shortageQty: alertQty,
+                      unit: alertUnit,
+                      remainingQty: alertQty,
+                      urgency: alertUrgency,
+                      status: 'Unclaimed',
+                      triggeredBy: `Admin Dispatch (Bldg #${alertBuilding})`,
+                      triggeredAt: new Date().toISOString(),
+                    },
+                  });
+                  showToast(`Emergency Alarm sent for Building #${alertBuilding}`);
+                }}
+                className="glass-card grid gap-3 rounded-3xl border-2 border-red-200 p-5 sm:grid-cols-6"
+              >
+                <select
+                  aria-label="Building"
+                  value={alertBuilding}
+                  onChange={(e) => setAlertBuilding(Number(e.target.value))}
+                  className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold"
+                >
+                  {state.buildings.map((b) => (
+                    <option key={b.buildingNo} value={b.buildingNo}>
+                      Bldg #{b.buildingNo}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  value={alertItem}
+                  onChange={(e) => setAlertItem(e.target.value)}
+                  className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold sm:col-span-2"
+                />
+                <input
+                  type="number"
+                  min={1}
+                  value={alertQty}
+                  onChange={(e) => setAlertQty(Number(e.target.value))}
+                  className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold"
+                />
+                <select
+                  aria-label="Urgency"
+                  value={alertUrgency}
+                  onChange={(e) => setAlertUrgency(e.target.value as AlertUrgency)}
+                  className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold"
+                >
+                  <option value="Critical">Critical</option>
+                  <option value="High">High</option>
+                </select>
+                <button
+                  type="submit"
+                  className="inline-flex items-center justify-center gap-1 rounded-xl bg-red-600 px-3 py-2 text-xs font-extrabold text-white hover:bg-red-700"
+                >
+                  <Flame className="h-4 w-4" />
+                  Send Alarm
+                </button>
+                <div className="flex flex-wrap gap-1.5 sm:col-span-6">
+                  {QUICK_SHORTAGE_ITEMS.map((q) => (
+                    <button
+                      key={q.name}
+                      type="button"
+                      onClick={() => {
+                        setAlertItem(q.name);
+                        setAlertQty(q.defaultQty);
+                        setAlertUnit(q.unit);
+                      }}
+                      className="rounded-full bg-[#F4EFE6] px-3 py-1 text-[11px] font-bold text-[#240436] hover:bg-[#FBBF24]"
+                    >
+                      + {q.name}
+                    </button>
+                  ))}
+                </div>
+              </form>
+
+              {/* Alerts List */}
+              <div className="space-y-3">
+                {state.alerts.map((alert) => (
+                  <div
+                    key={alert.id}
+                    className={`glass-card rounded-2xl border-l-4 p-4 ${
+                      alert.status === 'Unclaimed' ? 'border-l-red-600' : 'border-l-emerald-600'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="rounded-lg bg-[#240436] px-2.5 py-1 text-xs font-extrabold text-[#FBBF24]">
+                          Building #{alert.buildingNo}
+                        </span>
+                        <span className="text-sm font-extrabold text-[#160222]">
+                          {alert.shortageQty} {alert.unit} — {alert.itemName}
+                        </span>
+                      </div>
+                      <EscalationTimer triggeredAt={alert.triggeredAt} status={alert.status} />
+                    </div>
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <select
+                        aria-label="Assign Staff or Rider"
+                        value={alert.assignedStaffId || ''}
+                        onChange={(e) => {
+                          const st = state.staff.find((s) => s.id === e.target.value);
+                          if (st) {
+                            dispatchAction({
+                              type: 'ASSIGN_ALERT',
+                              alertId: alert.id,
+                              staffId: st.id,
+                              staffName: st.name,
+                            });
+                            showToast(`Assigned ${st.name} to Building #${alert.buildingNo}`);
+                          }
+                        }}
+                        className="rounded-xl border border-[#E8DEC8] bg-white px-3 py-1.5 text-xs font-bold"
+                      >
+                        <option value="">Appoint / Reassign Staff or Rider...</option>
+                        {state.staff.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name} ({s.role})
+                          </option>
+                        ))}
+                      </select>
+
+                      {alert.status !== 'Delivered' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            emergencySiren.stop();
+                            dispatchAction({
+                              type: 'UPDATE_ALERT_STATUS',
+                              alertId: alert.id,
+                              status: 'Delivered',
+                            });
+                          }}
+                          className="ml-auto inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-extrabold text-white"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          Mark Resolved / Received
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 3: 30-BUILDING FOOD INVENTORY & WASTAGE LEDGER */}
+          {activeTab === 'inventory' && (
+            <div className="space-y-6">
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const b = state.buildings.find((x) => x.buildingNo === invBuilding);
+                  await dispatchAction({
+                    type: 'UPSERT_INVENTORY',
+                    record: {
+                      buildingNo: invBuilding,
+                      mealType: invMeal,
+                      date: new Date().toISOString().slice(0, 10),
+                      activeHajjis: b?.activeHajjis || 160,
+                      dispatchedQty: invDispatched,
+                      emergencyInQty: 0,
+                      emergencyOutQty: 0,
+                      leftoverWastageQty: invWastage,
+                      unit: 'kg',
+                    },
+                  });
+                  showToast(`Saved inventory log for Building #${invBuilding}`);
+                }}
+                className="glass-card grid gap-3 rounded-3xl p-5 sm:grid-cols-5"
+              >
+                <select
+                  aria-label="Building"
+                  value={invBuilding}
+                  onChange={(e) => setInvBuilding(Number(e.target.value))}
+                  className="rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-bold"
+                >
+                  {state.buildings.map((b) => (
+                    <option key={b.buildingNo} value={b.buildingNo}>
+                      Bldg #{b.buildingNo}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Meal"
+                  value={invMeal}
+                  onChange={(e) => setInvMeal(e.target.value as MealType)}
+                  className="rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-bold"
+                >
+                  {MEAL_TYPES.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="number"
+                  placeholder="Dispatched (kg)"
+                  value={invDispatched}
+                  onChange={(e) => setInvDispatched(Number(e.target.value))}
+                  className="rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-bold"
+                />
+                <input
+                  type="number"
+                  placeholder="Wastage (kg)"
+                  value={invWastage}
+                  onChange={(e) => setInvWastage(Number(e.target.value))}
+                  className="rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-bold"
+                />
+                <button
+                  type="submit"
+                  className="rounded-xl bg-[#240436] px-4 py-2 text-xs font-extrabold text-[#FBBF24]"
+                >
+                  Save Stock Entry
+                </button>
+              </form>
+
+              <div tabIndex={0} role="region" aria-label="Stock Ledger" className="table-wrapper glass-card rounded-3xl p-2">
+                <table className="text-left text-xs">
+                  <thead className="bg-[#240436] text-[#FBBF24]">
+                    <tr>
+                      <th className="px-4 py-3">Building</th>
+                      <th className="px-4 py-3">Meal</th>
+                      <th className="px-4 py-3">Hajjis</th>
+                      <th className="px-4 py-3">Dispatched</th>
+                      <th className="px-4 py-3">Transfers (+/-)</th>
+                      <th className="px-4 py-3">Wastage</th>
+                      <th className="px-4 py-3">Net Consumed</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E8DEC8] bg-white">
+                    {state.inventory.map((r, i) => (
+                      <tr key={i}>
+                        <th className="px-4 py-3 font-extrabold text-[#240436]">Bldg #{r.buildingNo}</th>
+                        <td className="px-4 py-3">{r.mealType}</td>
+                        <td className="px-4 py-3">{r.activeHajjis}</td>
+                        <td className="px-4 py-3 font-bold">{r.dispatchedQty} {r.unit}</td>
+                        <td className="px-4 py-3">+{r.emergencyInQty} / -{r.emergencyOutQty}</td>
+                        <td className="px-4 py-3 text-rose-700 font-bold">{r.leftoverWastageQty} {r.unit}</td>
+                        <td className="px-4 py-3 font-extrabold text-emerald-700">
+                          {Math.max(0, r.dispatchedQty + r.emergencyInQty - r.emergencyOutQty - r.leftoverWastageQty)} {r.unit}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 4: HAJJI HEADCOUNT, AUTO-INDENT & 5-DAY HAJJ PAUSE */}
+          {activeTab === 'headcount' && (
+            <div className="space-y-6">
+              <div className="grid gap-4 sm:grid-cols-4">
+                <div className="glass-card rounded-2xl p-4">
+                  <Users className="mb-1 h-5 w-5 text-[#3B0A54]" />
+                  <p className="text-[11px] font-bold text-[#531274]">Active Hajjis</p>
+                  <p className="font-serif-display text-2xl font-extrabold text-[#240436]">
+                    {indentMetrics.totalHajjis.toLocaleString()}
+                  </p>
+                </div>
+                <div className="glass-card rounded-2xl p-4">
+                  <Calculator className="mb-1 h-5 w-5 text-[#D97706]" />
+                  <p className="text-[11px] font-bold text-[#531274]">Per-Head Avg</p>
+                  <p className="font-serif-display text-2xl font-extrabold text-[#240436]">
+                    {indentMetrics.perHeadGrams} g
+                  </p>
+                </div>
+                <div className="glass-card rounded-2xl border-2 border-[#F39C12] p-4">
+                  <PackageCheck className="mb-1 h-5 w-5 text-emerald-600" />
+                  <p className="text-[11px] font-bold text-[#531274]">Tomorrow&apos;s Auto-Indent</p>
+                  <p className="font-serif-display text-2xl font-extrabold text-emerald-700">
+                    {state.minaPauseActive ? 'PAUSED' : `${indentMetrics.recommendedTomorrowKg} kg`}
+                  </p>
+                </div>
+                <div className="glass-card flex flex-col justify-between rounded-2xl p-4">
+                  <p className="text-[11px] font-bold text-[#531274]">5-Day Mina/Arafat Mode</p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      dispatchAction({ type: 'TOGGLE_MINA_PAUSE', active: !state.minaPauseActive })
+                    }
+                    className={`mt-2 inline-flex items-center justify-center gap-1 rounded-xl px-3 py-2 text-xs font-extrabold ${
+                      state.minaPauseActive
+                        ? 'bg-[#FBBF24] text-[#160222]'
+                        : 'bg-[#240436] text-white'
+                    }`}
+                  >
+                    {state.minaPauseActive ? <PlayCircle className="h-4 w-4" /> : <PauseCircle className="h-4 w-4" />}
+                    {state.minaPauseActive ? '5-Day Mode: ON' : 'Enable 5-Day Pause'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Cover ID & Thermos Tiffin Tracker */}
+              <div className="glass-card rounded-3xl p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-serif-display text-lg font-extrabold text-[#240436]">
+                    Cover ID, Package &amp; Thermos Tiffin Tracker
+                  </h3>
+                  <div className="relative">
+                    <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="search"
+                      placeholder="Search Cover ID..."
+                      value={coverSearch}
+                      onChange={(e) => setCoverSearch(e.target.value)}
+                      className="rounded-xl border border-[#E8DEC8] bg-white py-1.5 pl-9 pr-3 text-xs font-bold"
+                    />
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-[#240436] text-[#FBBF24]">
+                      <tr>
+                        <th className="px-3 py-2.5">Cover ID</th>
+                        <th className="px-3 py-2.5">Head Pilgrim</th>
+                        <th className="px-3 py-2.5">Bldg</th>
+                        <th className="px-3 py-2.5">Package</th>
+                        <th className="px-3 py-2.5">Payment</th>
+                        <th className="px-3 py-2.5">Thermos Tiffin</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E8DEC8] bg-white">
+                      {filteredCovers.map((c) => (
+                        <tr key={c.coverId}>
+                          <th className="px-3 py-2.5 font-extrabold text-[#240436]">{c.coverId}</th>
+                          <td className="px-3 py-2.5">{c.headName} ({c.groupSize})</td>
+                          <td className="px-3 py-2.5">#{c.buildingNo}</td>
+                          <td className="px-3 py-2.5">{c.packageType}</td>
+                          <td className="px-3 py-2.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                dispatchAction({
+                                  type: 'UPDATE_COVER_PACKAGE',
+                                  coverId: c.coverId,
+                                  paymentStatus: c.paymentStatus === 'Paid' ? '50% Advance' : 'Paid',
+                                })
+                              }
+                              className="rounded-full bg-[#F4EFE6] px-2.5 py-0.5 font-bold"
+                            >
+                              {c.paymentStatus}
+                            </button>
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                dispatchAction({
+                                  type: 'UPDATE_COVER_PACKAGE',
+                                  coverId: c.coverId,
+                                  tiffinStatus: c.tiffinStatus === 'Issued' ? 'Pending' : 'Issued',
+                                })
+                              }
+                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-bold ${
+                                c.tiffinStatus === 'Issued'
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-rose-100 text-rose-800'
+                              }`}
+                            >
+                              <Package className="h-3 w-3" />
+                              {c.tiffinStatus}
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 5: STAFF LIVE GPS TRACKING MAP */}
+          {activeTab === 'gps' && (
+            <div className="grid gap-5 lg:grid-cols-12">
+              <div className="glass-card rounded-3xl p-5 lg:col-span-8">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="font-serif-display text-lg font-extrabold text-[#240436]">
+                    Azizia Live Staff &amp; Van GPS Map
+                  </h2>
+                  <div className="flex items-center gap-2">
+                    <select
+                      aria-label="Target Building"
+                      value={targetGpsBuilding}
+                      onChange={(e) => setTargetGpsBuilding(Number(e.target.value))}
+                      className="rounded-xl border border-[#E8DEC8] bg-white px-2.5 py-1.5 text-xs font-bold"
+                    >
+                      {state.buildings.map((b) => (
+                        <option key={b.buildingNo} value={b.buildingNo}>
+                          Target: Bldg #{b.buildingNo}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const s = state.staff.find((x) => x.status === 'Available') || state.staff[0];
+                        if (s) {
+                          dispatchAction({
+                            type: 'ASSIGN_STAFF_GPS',
+                            staffId: s.id,
+                            buildingNo: targetGpsBuilding,
+                            status: 'Delivering Shortage',
+                          });
+                          showToast(`Dispatched ${s.name} to Building #${targetGpsBuilding}`);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded-xl bg-[#F39C12] px-3 py-1.5 text-xs font-extrabold text-[#160222]"
+                    >
+                      <Navigation className="h-3.5 w-3.5" />
+                      Assign Nearest Staff
+                    </button>
+                  </div>
+                </div>
+                <div className="relative h-[380px] w-full overflow-hidden rounded-2xl border border-[#E8DEC8] bg-[#FAF8F5]">
+                  {state.buildings.map((b) => (
+                    <button
+                      key={b.buildingNo}
+                      type="button"
+                      onClick={() => setTargetGpsBuilding(b.buildingNo)}
+                      style={{ left: `${b.latOffset}%`, top: `${b.lngOffset}%` }}
+                      className={`absolute -translate-x-1/2 -translate-y-1/2 rounded px-1.5 py-0.5 text-[10px] font-extrabold ${
+                        targetGpsBuilding === b.buildingNo
+                          ? 'z-20 bg-red-600 text-white'
+                          : 'bg-[#3B0A54]/80 text-white'
+                      }`}
+                    >
+                      B{b.buildingNo}
+                    </button>
+                  ))}
+                  {state.staff.map((s) => (
+                    <div
+                      key={s.id}
+                      style={{ left: `${s.mapX}%`, top: `${s.mapY}%` }}
+                      className="absolute z-30 -translate-x-1/2 -translate-y-1/2 inline-flex items-center gap-1 rounded-full border-2 border-white bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white shadow"
+                    >
+                      <Radio className="h-2.5 w-2.5" />
+                      {s.id}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="glass-card space-y-2.5 rounded-3xl p-4 lg:col-span-4">
+                <h3 className="font-serif-display text-base font-extrabold text-[#240436]">
+                  Field Staff Status
+                </h3>
+                {state.staff.map((s) => (
+                  <div key={s.id} className="rounded-xl border border-[#E8DEC8] bg-white p-3 text-xs">
+                    <p className="font-extrabold text-[#240436]">{s.name}</p>
+                    <p className="text-[11px] text-[#531274]">
+                      {s.status} {s.assignedBuilding ? `• Bldg #${s.assignedBuilding}` : ''}
+                    </p>
+                    <p className="mt-1 flex items-center gap-2 text-[10px] text-slate-500">
+                      <BatteryCharging className="h-3 w-3 text-emerald-600" /> {s.batteryPct}% • {s.lastSeen}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 6: HAJJI REVIEWS, SUPERVISOR QR GENERATOR & WHATSAPP REPORT */}
+          {activeTab === 'reviews' && (
+            <div className="space-y-6">
+              {/* Supervisor QR Generator */}
+              <div className="glass-card rounded-3xl p-6 space-y-3">
+                <h2 className="font-serif-display text-lg font-extrabold text-[#240436]">
+                  Supervisor QR Review Link Generator
+                </h2>
+                <div className="flex flex-wrap items-center gap-3">
+                  <select
+                    aria-label="Supervisor Code"
+                    value={qrSupCode}
+                    onChange={(e) => setQrSupCode(e.target.value)}
+                    className="rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-bold"
+                  >
+                    {Array.from({ length: 30 }, (_, i) => `SUP${String(i + 1).padStart(2, '0')}`).map((code) => (
+                      <option key={code} value={code}>
+                        {code} (Building #{Number(code.slice(3))})
+                      </option>
+                    ))}
+                  </select>
+                  <code className="flex-1 truncate rounded-xl bg-[#F4EFE6] px-3 py-2 text-xs font-bold text-[#240436]">
+                    {qrLink}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await navigator.clipboard.writeText(qrLink);
+                      setCopiedKey('qr');
+                      setTimeout(() => setCopiedKey(null), 2000);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-xl bg-[#240436] px-3.5 py-2 text-xs font-extrabold text-[#FBBF24]"
+                  >
+                    <ClipboardCopy className="h-3.5 w-3.5" />
+                    {copiedKey === 'qr' ? 'Copied!' : 'Copy QR URL'}
+                  </button>
+                  <Link
+                    href={`/review?sup=${qrSupCode}`}
+                    className="inline-flex items-center gap-1 rounded-xl bg-[#FBBF24] px-3.5 py-2 text-xs font-extrabold text-[#160222]"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    Open
+                  </Link>
+                </div>
+              </div>
+
+              {/* Daily WhatsApp Summary */}
+              <div className="glass-card rounded-3xl p-6 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-serif-display text-lg font-extrabold text-[#240436]">
+                    1-Click Daily WhatsApp Report
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setReportText(generateWhatsAppDailyReport(state))}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#240436] px-4 py-2 text-xs font-extrabold text-[#FBBF24]"
+                  >
+                    <MessageCircle className="h-4 w-4" />
+                    Generate Report
+                  </button>
+                </div>
+                {reportText && (
+                  <>
+                    <textarea
+                      rows={10}
+                      value={reportText}
+                      onChange={(e) => setReportText(e.target.value)}
+                      className="w-full rounded-2xl border border-[#E8DEC8] bg-white p-3 font-mono text-xs"
+                    />
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await navigator.clipboard.writeText(reportText);
+                          setCopiedKey('wa');
+                          setTimeout(() => setCopiedKey(null), 2000);
+                        }}
+                        className="rounded-xl bg-[#FBBF24] px-4 py-2 text-xs font-extrabold text-[#160222]"
+                      >
+                        {copiedKey === 'wa' ? 'Copied!' : 'Copy Report'}
+                      </button>
+                      <a
+                        href={`https://wa.me/?text=${encodeURIComponent(reportText)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white"
+                      >
+                        Share on WhatsApp
+                      </a>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* Review Moderation */}
+              <div className="glass-card rounded-3xl p-6 space-y-3">
+                <h3 className="font-serif-display text-lg font-extrabold text-[#240436]">
+                  Moderate Hajji Reviews ({state.reviews.length})
+                </h3>
+                {state.reviews.map((rev) => (
+                  <div
+                    key={rev.id}
+                    className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-3.5 ${
+                      rev.hidden ? 'bg-slate-100 opacity-60' : 'bg-white border-[#E8DEC8]'
+                    }`}
+                  >
+                    <div className="max-w-xl text-xs">
+                      <p className="font-extrabold text-[#240436]">
+                        {rev.personName} • Bldg #{rev.buildingNo} • {rev.coverId} • Grade {rev.grade}
+                      </p>
+                      <p className="mt-0.5 text-slate-600">{rev.description}</p>
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          dispatchAction({ type: 'MODERATE_REVIEW', reviewId: rev.id, pinned: !rev.pinned })
+                        }
+                        className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold ${
+                          rev.pinned ? 'bg-[#FBBF24] text-[#160222]' : 'bg-[#F4EFE6] text-[#240436]'
+                        }`}
+                      >
+                        <Pin className="h-3 w-3" />
+                        {rev.pinned ? 'Pinned' : 'Pin'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          dispatchAction({ type: 'MODERATE_REVIEW', reviewId: rev.id, hidden: !rev.hidden })
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg bg-[#F4EFE6] px-2.5 py-1 text-xs font-bold text-[#240436]"
+                      >
+                        {rev.hidden ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                        {rev.hidden ? 'Unhide' : 'Hide'}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

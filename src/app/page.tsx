@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
 import {
   AnimatePresence,
   motion,
@@ -19,6 +20,7 @@ import {
   CreditCard,
   Globe,
   Info,
+  Lock,
   Mail,
   MapPin,
   MessageSquareHeart,
@@ -827,6 +829,18 @@ export default function HomePage() {
               <p>IFSC: {cms.bankDetails.ifscOrIban}</p>
             </div>
           </div>
+        </div>
+
+        {/* Subtle Bottom Copyright & Admin Login Padlock Link */}
+        <div className="mx-auto mt-10 flex max-w-7xl flex-wrap items-center justify-between gap-3 border-t border-white/10 px-4 pt-6 text-[11px] text-[#E8DEC8]/70 sm:px-6">
+          <p>© 2026 Faith Food Industries. All rights reserved.</p>
+          <Link
+            href="/admin"
+            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-[#E8DEC8]/70 transition hover:bg-white/5 hover:text-[#FBBF24]"
+          >
+            <Lock className="h-3 w-3" />
+            Admin Login
+          </Link>
         </div>
       </footer>
     </div>
