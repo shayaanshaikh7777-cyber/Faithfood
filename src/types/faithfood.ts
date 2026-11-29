@@ -87,6 +87,8 @@ export interface BuildingInfo {
   supervisorName: string;
   activeHajjis: number;
   coverIdsCount: number;
+  lat: number;
+  lng: number;
   latOffset: number; // normalized 0-100 map X coordinate
   lngOffset: number; // normalized 0-100 map Y coordinate
 }
@@ -107,6 +109,8 @@ export interface StaffMember {
   assignment: 'Building' | 'Central Kitchen' | 'Floating Rider';
   status: 'Available' | 'Delivering Shortage' | 'At Building';
   assignedBuilding?: number;
+  lat: number;
+  lng: number;
   mapX: number; // 0-100
   mapY: number; // 0-100
   vehicle?: string;
@@ -114,7 +118,7 @@ export interface StaffMember {
   lastSeen: string;
 }
 
-export type AlertStatus = 'Unclaimed' | 'Claimed' | 'In Transit' | 'Delivered';
+export type AlertStatus = 'Unclaimed' | 'Claimed' | 'Assigned' | 'In Transit' | 'Delivered';
 export type AlertUrgency = 'Critical' | 'High';
 
 export interface ShortageItemEntry {
@@ -126,6 +130,8 @@ export interface ShortageItemEntry {
 export interface EmergencyAlert {
   id: string;
   buildingNo: number;
+  requesterStaffId?: string;
+  requesterBuilding?: number;
   dayOfWeek?: DayOfWeek;
   mealType: MealType;
   itemName: string;

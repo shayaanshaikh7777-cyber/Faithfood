@@ -46,6 +46,7 @@ import { useFaithFood } from '@/context/FaithFoodContext';
 import {
   DAYS_OF_WEEK,
   getCurrentMealType,
+  haversineMeters,
   MEAL_TYPES,
   QUICK_SHORTAGE_ITEMS,
 } from '@/lib/seedData';
@@ -1070,17 +1071,31 @@ export default function MasterAdminPage() {
                               staffId: st.id,
                               staffName: st.name,
                             });
-                            showToast(`Assigned ${st.name} to Building #${alert.buildingNo}`);
+                            showToast(`Appointed ${st.name} to Building #${alert.buildingNo}`);
                           }
                         }}
                         className="rounded-xl border border-[#E8DEC8] bg-white px-3 py-1.5 text-xs font-bold"
                       >
-                        <option value="">Admin Override: Appoint / Reassign Rider...</option>
-                        {state.staff.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.name} ({s.role})
-                          </option>
-                        ))}
+                        <option value="">Manual Appoint (Sorted Nearest Active First)...</option>
+                        {(() => {
+                          const reqBldg = state.buildings.find((b) => b.buildingNo === alert.buildingNo);
+                          return [...state.staff]
+                            .map((s) => ({
+                              ...s,
+                              dist: reqBldg
+                                ? haversineMeters(s.lat, s.lng, reqBldg.lat, reqBldg.lng)
+                                : 0,
+                            }))
+                            .sort((a, b) => {
+                              if (a.active !== b.active) return a.active ? -1 : 1;
+                              return a.dist - b.dist;
+                            })
+                            .map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {s.name} ({s.dist}m away • {s.active ? 'Active' : 'Inactive'})
+                              </option>
+                            ));
+                        })()}
                       </select>
 
                       <div className="ml-auto flex gap-1.5">

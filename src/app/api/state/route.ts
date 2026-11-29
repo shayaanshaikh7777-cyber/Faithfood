@@ -63,6 +63,8 @@ type ActionPayload =
       staffId: string;
       mapX: number;
       mapY: number;
+      lat?: number;
+      lng?: number;
       assignedBuilding?: number;
     }
   | { type: 'TOGGLE_MINA_PAUSE'; active: boolean }
@@ -150,7 +152,7 @@ function applyAction(state: FaithFoodState, action: ActionPayload): { state: Fai
               ...a,
               assignedStaffId: action.staffId,
               assignedStaffName: action.staffName,
-              status: (a.status === 'Unclaimed' ? 'In Transit' : a.status) as AlertStatus,
+              status: (a.status === 'Unclaimed' || a.status === 'Claimed' ? 'Assigned' : a.status) as AlertStatus,
             }
           : a
       );
@@ -263,6 +265,8 @@ function applyAction(state: FaithFoodState, action: ActionPayload): { state: Fai
               ...s,
               mapX: Math.max(5, Math.min(95, action.mapX)),
               mapY: Math.max(5, Math.min(95, action.mapY)),
+              lat: action.lat ?? s.lat,
+              lng: action.lng ?? s.lng,
               assignedBuilding: action.assignedBuilding ?? s.assignedBuilding,
               lastSeen: 'Live GPS',
             }

@@ -185,11 +185,26 @@ const SUPERVISOR_NAMES = [
   'AsifTamboli',
 ];
 
+export function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const R = 6371000;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.round(R * c);
+}
+
 export const INITIAL_BUILDINGS: BuildingInfo[] = Array.from({ length: 30 }, (_, idx) => {
   const num = idx + 1;
   const row = Math.floor(idx / 6);
   const col = idx % 6;
   const activeHajjis = 140 + ((num * 17) % 90);
+  // Real Azizia, Makkah base coordinates spaced ~110m apart
+  const lat = 21.4025 + row * 0.0011;
+  const lng = 39.8745 + col * 0.0011;
   return {
     buildingNo: num,
     name: `Azizia Building #${num}`,
@@ -198,6 +213,8 @@ export const INITIAL_BUILDINGS: BuildingInfo[] = Array.from({ length: 30 }, (_, 
     supervisorName: SUPERVISOR_NAMES[idx % SUPERVISOR_NAMES.length],
     activeHajjis,
     coverIdsCount: Math.ceil(activeHajjis / 4),
+    lat,
+    lng,
     latOffset: 12 + col * 15 + ((num % 3) - 1) * 2,
     lngOffset: 16 + row * 18 + ((num % 2) * 3),
   };
@@ -214,6 +231,8 @@ export const INITIAL_STAFF: StaffMember[] = [
     assignment: 'Building',
     status: 'At Building',
     assignedBuilding: 4,
+    lat: 21.4025,
+    lng: 39.8778,
     mapX: 54,
     mapY: 20,
     batteryPct: 88,
@@ -229,6 +248,8 @@ export const INITIAL_STAFF: StaffMember[] = [
     assignment: 'Building',
     status: 'Available',
     assignedBuilding: 12,
+    lat: 21.4036,
+    lng: 39.8800,
     mapX: 82,
     mapY: 36,
     batteryPct: 92,
@@ -244,6 +265,8 @@ export const INITIAL_STAFF: StaffMember[] = [
     assignment: 'Building',
     status: 'At Building',
     assignedBuilding: 14,
+    lat: 21.4047,
+    lng: 39.8756,
     mapX: 36,
     mapY: 54,
     batteryPct: 74,
@@ -258,6 +281,8 @@ export const INITIAL_STAFF: StaffMember[] = [
     active: true,
     assignment: 'Central Kitchen',
     status: 'Available',
+    lat: 21.4045,
+    lng: 39.8770,
     mapX: 48,
     mapY: 48,
     vehicle: 'Chiller Van #KSA-401',
@@ -273,6 +298,8 @@ export const INITIAL_STAFF: StaffMember[] = [
     active: true,
     assignment: 'Floating Rider',
     status: 'Available',
+    lat: 21.4050,
+    lng: 39.8785,
     mapX: 65,
     mapY: 58,
     vehicle: 'Express Bike #11',
@@ -288,6 +315,8 @@ export const INITIAL_STAFF: StaffMember[] = [
     active: true,
     assignment: 'Central Kitchen',
     status: 'Available',
+    lat: 21.4038,
+    lng: 39.8765,
     mapX: 42,
     mapY: 35,
     batteryPct: 85,

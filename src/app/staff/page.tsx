@@ -24,7 +24,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { useFaithFood } from '@/context/FaithFoodContext';
-import { DAYS_OF_WEEK, getSaudiTimeInfo, MEAL_TYPES } from '@/lib/seedData';
+import { DAYS_OF_WEEK, getSaudiTimeInfo, haversineMeters, MEAL_TYPES } from '@/lib/seedData';
 import { emergencySiren } from '@/lib/audioSiren';
 import { AlertUrgency, DayOfWeek, MealType, ShortageItemEntry, StaffMember } from '@/types/faithfood';
 
@@ -222,7 +222,17 @@ export default function StaffFieldAppPage() {
   }
 
   const autoMenuDishes = state.menu[selectedDay]?.[selectedMeal] || [];
-  const unclaimedAlerts = state.alerts.filter((a) => a.status === 'Unclaimed');
+  const externalUnclaimedAlerts = state.alerts.filter(
+    (a) =>
+      a.status === 'Unclaimed' &&
+      a.requesterStaffId !== loggedInStaff.id &&
+      (a.requesterBuilding ?? a.buildingNo) !== myBuilding
+  );
+  const myPendingAlerts = state.alerts.filter(
+    (a) =>
+      a.status !== 'Delivered' &&
+      (a.requesterStaffId === loggedInStaff.id || (a.requesterBuilding ?? a.buildingNo) === myBuilding)
+  );
 
   const adjustItemQty = (name: string, delta: number, unit = 'pcs') => {
     setSelectedItems((prev) => {
@@ -255,11 +265,13 @@ export default function StaffFieldAppPage() {
     const summaryText = itemsPayload.map((i) => `${i.qty} ${i.unit} ${i.name}`).join(' & ');
     const primary = itemsPayload[0];
 
-    const res = await dispatchAction({
+      const res = await dispatchAction({
       type: 'TRIGGER_ALERT',
       alert: {
         id: `ALT-${Date.now().toString().slice(-5)}`,
         buildingNo: myBuilding,
+        requesterStaffId: loggedInStaff.id,
+        requesterBuilding: myBuilding,
         dayOfWeek: selectedDay,
         mealType: selectedMeal,
         itemName: summaryText,
@@ -313,15 +325,35 @@ export default function StaffFieldAppPage() {
         </div>
       )}
 
-      {/* Flashing Priority Banner on Staff Screens */}
-      {unclaimedAlerts.length > 0 && (
+      {/* Calm Inline Confirmation Card for Requester's Own Alerts (Sender Exclusion) */}
+      {myPendingAlerts.map((myAlt) => (
+        <div
+          key={myAlt.id}
+          className="mb-4 rounded-2xl border-2 border-emerald-400 bg-emerald-50 p-4 text-emerald-950 shadow-sm"
+        >
+          <p className="text-xs font-extrabold uppercase text-emerald-800">
+            Alert Broadcasted! Waiting for nearby staff or Admin to accept...
+          </p>
+          <p className="mt-1 text-sm font-extrabold text-[#240436]">
+            LOCKED REQUEST: {myAlt.itemName} • Building #{myAlt.buildingNo}
+          </p>
+          <p className="mt-1 text-xs font-semibold">
+            Live Status: <strong>{myAlt.status.toUpperCase()}</strong>
+            {myAlt.claimedByStaff ? ` — Claimed by ${myAlt.claimedByStaff} (ETA ${myAlt.etaMinutes}m)` : ''}
+            {myAlt.assignedStaffName ? ` — Assigned to ${myAlt.assignedStaffName}` : ''}
+          </p>
+        </div>
+      ))}
+
+      {/* Flashing Priority Banner on OTHER Staff Screens */}
+      {externalUnclaimedAlerts.length > 0 && (
         <div className="emergency-pulse mb-4 rounded-2xl bg-gradient-to-r from-red-700 via-red-600 to-[#F39C12] p-4 text-white shadow-xl">
           <div className="flex items-center gap-2.5">
             <AlertTriangle className="h-6 w-6 animate-bounce text-[#FBBF24]" />
             <div>
               <p className="text-xs font-extrabold uppercase">
-                URGENT: Building #{unclaimedAlerts[0].buildingNo} needs {unclaimedAlerts[0].itemName} (
-                {unclaimedAlerts[0].dayOfWeek || selectedDay} {unclaimedAlerts[0].mealType})
+                NEEDED: {externalUnclaimedAlerts[0].itemName} • Building {externalUnclaimedAlerts[0].buildingNo} (
+                {externalUnclaimedAlerts[0].dayOfWeek || selectedDay} {externalUnclaimedAlerts[0].mealType})
               </p>
               <p className="text-[11px] font-semibold">
                 Tap &ldquo;MAIN DE RAHA HOON&rdquo; below if your building can supply!
@@ -569,7 +601,14 @@ export default function StaffFieldAppPage() {
         {state.alerts
           .filter((a) => a.status !== 'Delivered')
           .map((alert) => {
-            const isMyBuildingRequest = alert.buildingNo === myBuilding;
+            const isMyBuildingRequest =
+              alert.requesterStaffId === loggedInStaff.id ||
+              (alert.requesterBuilding ?? alert.buildingNo) === myBuilding;
+            const reqBldg = state.buildings.find((b) => b.buildingNo === alert.buildingNo);
+            const distMeters = reqBldg
+              ? haversineMeters(loggedInStaff.lat, loggedInStaff.lng, reqBldg.lat, reqBldg.lng)
+              : null;
+
             return (
               <div
                 key={alert.id}
@@ -577,16 +616,28 @@ export default function StaffFieldAppPage() {
                   alert.status === 'Unclaimed' ? 'border-l-red-600 bg-red-50/40' : 'border-l-emerald-600'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="rounded-lg bg-[#240436] px-2.5 py-1 text-xs font-extrabold text-[#FBBF24]">
-                    Building #{String(alert.buildingNo).padStart(2, '0')}
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span className="rounded-lg bg-[#240436] px-2.5 py-1 text-xs font-extrabold text-[#FBBF24]">
+                      Building #{String(alert.buildingNo).padStart(2, '0')}
+                    </span>
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#F4EFE6] px-2 py-0.5 text-[10px] font-extrabold text-[#240436]">
+                      <Lock className="h-2.5 w-2.5" />
+                      LOCKED
+                    </span>
+                    {!isMyBuildingRequest && distMeters !== null && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-extrabold text-emerald-900">
+                        <MapPin className="h-2.5 w-2.5" />
+                        {distMeters}m away {distMeters <= 300 ? '• Nearest Active' : ''}
+                      </span>
+                    )}
+                  </div>
                   <span className="text-xs font-extrabold text-red-700">
                     {alert.status.toUpperCase()}
                   </span>
                 </div>
-                <p className="mt-2 text-sm font-extrabold text-[#160222]">
-                  URGENT: Building {alert.buildingNo} needs {alert.itemName} ({alert.dayOfWeek || selectedDay}{' '}
+                <p className="mt-2 rounded-xl bg-[#240436] px-3 py-2 text-sm font-extrabold text-[#FBBF24]">
+                  NEEDED: {alert.itemName} • Building {alert.buildingNo} ({alert.dayOfWeek || selectedDay}{' '}
                   {alert.mealType})
                 </p>
 

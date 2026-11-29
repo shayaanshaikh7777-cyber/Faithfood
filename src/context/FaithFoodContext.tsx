@@ -57,6 +57,8 @@ type ActionPayload =
       staffId: string;
       mapX: number;
       mapY: number;
+      lat?: number;
+      lng?: number;
       assignedBuilding?: number;
     }
   | { type: 'TOGGLE_MINA_PAUSE'; active: boolean }

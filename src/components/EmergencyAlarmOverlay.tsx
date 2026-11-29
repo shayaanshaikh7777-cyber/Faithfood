@@ -1,26 +1,89 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Building2, CheckCircle2, Truck, Volume2, VolumeX, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { usePathname } from 'next/navigation';
+import { AlertTriangle, Lock, MapPin, Truck, Volume2, VolumeX, X } from 'lucide-react';
 import { useFaithFood } from '@/context/FaithFoodContext';
 import { emergencySiren } from '@/lib/audioSiren';
+import { haversineMeters } from '@/lib/seedData';
+
+const STAFF_SESSION_KEY = 'ffi_staff_session_id_v1';
 
 export function EmergencyAlarmOverlay() {
   const { state, dispatchAction } = useFaithFood();
+  const pathname = usePathname();
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+
   const [dismissedIds, setDismissedIds] = useState<string[]>([]);
   const [sirenMuted, setSirenMuted] = useState(false);
+  const [nowMs, setNowMs] = useState<number>(0);
+
   const [claimBuilding, setClaimBuilding] = useState<number>(1);
   const [claimStaff, setClaimStaff] = useState<string>('Building Supervisor');
   const [claimQty, setClaimQty] = useState<number | null>(null);
-  const [etaMinutes, setEtaMinutes] = useState<number>(8);
+  const [etaMinutes, setEtaMinutes] = useState<number>(5);
   const [submitting, setSubmitting] = useState(false);
 
-  const activeAlerts = state.alerts.filter(
-    (a) => a.status === 'Unclaimed' && !dismissedIds.includes(a.id)
-  );
-  const topAlert = activeAlerts[0] || null;
-  const effectiveClaimQty = claimQty ?? topAlert?.remainingQty ?? 20;
+  // Tick every 1s for Wave 1 (0-15s) -> Wave 2 (15s+) geofence expansion
+  useEffect(() => {
+    Promise.resolve().then(() => setNowMs(Date.now()));
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  // Determine current logged-in staff on /staff
+  const currentStaff = useMemo(() => {
+    if (typeof sessionStorage === 'undefined') return null;
+    const savedId = sessionStorage.getItem(STAFF_SESSION_KEY);
+    return savedId ? state.staff.find((s) => s.id === savedId && s.active) || null : null;
+  }, [state.staff, nowMs]);
+
+  const isStaffScreen = pathname?.startsWith('/staff');
+  const isAdminScreen = pathname?.startsWith('/admin') || pathname?.startsWith('/operations');
+
+  // Filter alerts with Sender Exclusion + Geofence Wave 1 (<=300m) / Wave 2 (>15s)
+  const matchingAlerts = useMemo(() => {
+    if (!isStaffScreen && !isAdminScreen) return [];
+
+    return state.alerts.filter((alert) => {
+      if (alert.status !== 'Unclaimed') return false;
+      if (dismissedIds.includes(alert.id)) return false;
+
+      // 1. SENDER EXCLUSION: Do NOT ring on requester's own phone
+      if (isStaffScreen && currentStaff) {
+        if (
+          currentStaff.id === alert.requesterStaffId ||
+          (currentStaff.assignedBuilding !== undefined &&
+            currentStaff.assignedBuilding === (alert.requesterBuilding ?? alert.buildingNo))
+        ) {
+          return false;
+        }
+
+        // 2. ZOMATO-STYLE GEOFENCING (0-300m Wave 1, 15s Wave 2 expansion)
+        const reqBldg = state.buildings.find((b) => b.buildingNo === alert.buildingNo);
+        const dist = reqBldg
+          ? haversineMeters(currentStaff.lat, currentStaff.lng, reqBldg.lat, reqBldg.lng)
+          : 0;
+        const elapsedSec = nowMs > 0 ? Math.floor((nowMs - new Date(alert.triggeredAt).getTime()) / 1000) : 0;
+
+        if (elapsedSec < 15 && dist > 300) {
+          return false; // Wave 1: only staff within 300m (and Admin) receive immediate alarm
+        }
+      }
+
+      return true;
+    });
+  }, [state.alerts, state.buildings, dismissedIds, isStaffScreen, isAdminScreen, currentStaff, nowMs]);
+
+  const topAlert = matchingAlerts[0] || null;
+  const effectiveClaimQty = claimQty ?? topAlert?.remainingQty ?? 50;
+
+  const distanceToAlert = useMemo(() => {
+    if (!topAlert || !currentStaff) return null;
+    const reqBldg = state.buildings.find((b) => b.buildingNo === topAlert.buildingNo);
+    if (!reqBldg) return null;
+    return haversineMeters(currentStaff.lat, currentStaff.lng, reqBldg.lat, reqBldg.lng);
+  }, [topAlert, currentStaff, state.buildings]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -31,14 +94,14 @@ export function EmergencyAlarmOverlay() {
         try {
           dialog.showModal();
         } catch {
-          // ignore if already open
+          // ignore
         }
       }
       if (!sirenMuted) {
         emergencySiren.start();
         emergencySiren.notifyEmergency(
-          `URGENT: Building #${topAlert.buildingNo} Shortage`,
-          `${topAlert.itemName} (${topAlert.mealType}) — ${topAlert.remainingQty} ${topAlert.unit}`
+          `NEEDED: ${topAlert.itemName} • Building ${topAlert.buildingNo}`,
+          `${topAlert.dayOfWeek || ''} ${topAlert.mealType}`
         );
       } else {
         emergencySiren.stop();
@@ -55,15 +118,6 @@ export function EmergencyAlarmOverlay() {
     };
   }, [topAlert, sirenMuted]);
 
-  const handleToggleMute = () => {
-    setSirenMuted((prev) => {
-      const next = !prev;
-      if (next) emergencySiren.stop();
-      else if (topAlert) emergencySiren.start();
-      return next;
-    });
-  };
-
   const handleAcknowledgeDismiss = () => {
     if (!topAlert) return;
     emergencySiren.stop();
@@ -75,11 +129,14 @@ export function EmergencyAlarmOverlay() {
     e.preventDefault();
     if (!topAlert) return;
     setSubmitting(true);
+    const myBldg = currentStaff?.assignedBuilding || claimBuilding;
+    const myName = currentStaff?.name || claimStaff.trim() || `Building ${myBldg} Staff`;
+
     await dispatchAction({
       type: 'CLAIM_ALERT',
       alertId: topAlert.id,
-      claimedByBuilding: claimBuilding,
-      claimedByStaff: claimStaff.trim() || `Building ${claimBuilding} Staff`,
+      claimedByBuilding: myBldg,
+      claimedByStaff: myName,
       claimedQty: Math.min(effectiveClaimQty, topAlert.remainingQty),
       etaMinutes,
     });
@@ -103,12 +160,15 @@ export function EmergencyAlarmOverlay() {
       {topAlert && (
         <div className="overflow-hidden rounded-[20px]">
           {/* Flashing Priority Header */}
-          <div className="emergency-pulse flex items-center justify-between bg-red-600 px-5 py-4 text-white">
+          <div className="emergency-pulse flex items-center justify-between bg-gradient-to-r from-red-700 via-red-600 to-[#F39C12] px-5 py-4 text-white">
             <div className="flex items-center gap-3">
-              <AlertTriangle className="h-7 w-7 animate-bounce text-amber-300" />
+              <AlertTriangle className="h-7 w-7 animate-bounce text-[#FBBF24]" />
               <div>
-                <p className="text-[11px] font-extrabold uppercase tracking-wider text-amber-200">
-                  30-Building Priority Food Alert • {topAlert.urgency || 'Critical'} Urgency
+                <p className="text-[11px] font-extrabold uppercase tracking-wider text-amber-100">
+                  {topAlert.urgency || 'Critical'} Priority •{' '}
+                  {distanceToAlert !== null
+                    ? `${distanceToAlert}m away • ${distanceToAlert <= 300 ? 'Nearest Active' : 'Wave 2 Broadcast'}`
+                    : '30-Building Broadcast'}
                 </p>
                 <h1 id="emergency-alarm-title" className="font-heading text-lg font-extrabold">
                   SHORTAGE AT BUILDING #{topAlert.buildingNo}
@@ -118,16 +178,16 @@ export function EmergencyAlarmOverlay() {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={handleToggleMute}
+                onClick={() => setSirenMuted((v) => !v)}
                 className="inline-flex items-center gap-1 rounded-full bg-white/20 px-3 py-1.5 text-xs font-bold text-white hover:bg-white/30"
               >
                 {sirenMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-                {sirenMuted ? 'Unmute' : 'Mute Siren'}
+                {sirenMuted ? 'Unmute' : 'Mute'}
               </button>
               <button
                 type="button"
                 onClick={handleAcknowledgeDismiss}
-                aria-label="Dismiss alert"
+                aria-label="Dismiss"
                 className="rounded-full bg-white/15 p-1.5 hover:bg-white/25"
               >
                 <X className="h-4 w-4" />
@@ -135,61 +195,65 @@ export function EmergencyAlarmOverlay() {
             </div>
           </div>
 
-          {/* Shortage Details */}
+          {/* Highlighted Immutable (Locked) Request Message */}
           <div className="space-y-4 p-5">
-            <div className="grid grid-cols-2 gap-3 rounded-2xl border border-red-200 bg-red-50 p-4">
-              <div>
-                <p className="text-xs font-semibold text-red-700">Needed Item</p>
-                <p className="font-heading text-lg font-extrabold text-red-950">
-                  {topAlert.itemName}
-                </p>
-                <p className="text-xs text-red-800">{topAlert.mealType}</p>
+            <div className="rounded-2xl border-2 border-red-500 bg-[#240436] p-4 text-white shadow-inner">
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#FBBF24] px-2.5 py-0.5 text-[10px] font-extrabold text-[#160222]">
+                  <Lock className="h-3 w-3" />
+                  IMMUTABLE LOCKED REQUEST
+                </span>
+                {distanceToAlert !== null && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-300">
+                    <MapPin className="h-3 w-3" />
+                    {distanceToAlert}m away
+                  </span>
+                )}
               </div>
-              <div className="text-right">
-                <p className="text-xs font-semibold text-red-700">Quantity Needed</p>
-                <p className="font-heading text-2xl font-extrabold text-red-700">
-                  {topAlert.remainingQty} {topAlert.unit}
-                </p>
-                <p className="text-xs text-red-800">Triggered by {topAlert.triggeredBy}</p>
-              </div>
+              <p className="font-serif-display text-lg font-extrabold text-[#FBBF24]">
+                NEEDED: {topAlert.itemName} • Building {topAlert.buildingNo} (
+                {topAlert.dayOfWeek || 'Today'} {topAlert.mealType})
+              </p>
+              <p className="mt-1 text-xs text-[#F4EFE6]">Requested by {topAlert.triggeredBy}</p>
             </div>
 
             {/* Claim Form: MAIN DE RAHA HOON */}
             <form onSubmit={handleClaim} className="space-y-3">
-              <p className="text-xs font-bold uppercase tracking-wide text-slate-600">
-                Can your building or van supply this shortage?
-              </p>
               <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label htmlFor="claim-bldg" className="mb-1 block text-xs font-semibold text-slate-700">
-                    Your Building (1–30)
-                  </label>
-                  <select
-                    id="claim-bldg"
-                    value={claimBuilding}
-                    onChange={(e) => setClaimBuilding(Number(e.target.value))}
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold"
-                  >
-                    {Array.from({ length: 30 }, (_, i) => i + 1).map((n) => (
-                      <option key={n} value={n} disabled={n === topAlert.buildingNo}>
-                        Building #{n}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="claim-staff" className="mb-1 block text-xs font-semibold text-slate-700">
-                    Your Name
-                  </label>
-                  <input
-                    id="claim-staff"
-                    type="text"
-                    required
-                    value={claimStaff}
-                    onChange={(e) => setClaimStaff(e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
+                {!currentStaff && (
+                  <>
+                    <div>
+                      <label htmlFor="claim-bldg" className="mb-1 block text-xs font-semibold text-slate-700">
+                        Your Building (1–30)
+                      </label>
+                      <select
+                        id="claim-bldg"
+                        value={claimBuilding}
+                        onChange={(e) => setClaimBuilding(Number(e.target.value))}
+                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold"
+                      >
+                        {Array.from({ length: 30 }, (_, i) => i + 1).map((n) => (
+                          <option key={n} value={n} disabled={n === topAlert.buildingNo}>
+                            Building #{n}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="claim-staff" className="mb-1 block text-xs font-semibold text-slate-700">
+                        Your Name
+                      </label>
+                      <input
+                        id="claim-staff"
+                        type="text"
+                        required
+                        value={claimStaff}
+                        onChange={(e) => setClaimStaff(e.target.value)}
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                      />
+                    </div>
+                  </>
+                )}
                 <div>
                   <label htmlFor="claim-qty" className="mb-1 block text-xs font-semibold text-slate-700">
                     Supply Qty ({topAlert.unit})
@@ -222,25 +286,14 @@ export function EmergencyAlarmOverlay() {
                 </div>
               </div>
 
-              <div className="flex flex-col gap-2 pt-2 sm:flex-row">
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 py-3.5 text-sm font-extrabold text-white shadow-lg transition hover:bg-emerald-700"
-                >
-                  <Truck className="h-5 w-5" />
-                  MAIN DE RAHA HOON (I WILL SUPPLY)
-                </button>
-                <button
-                  type="button"
-                  onClick={handleAcknowledgeDismiss}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-slate-300 bg-slate-100 px-4 py-3 text-xs font-bold text-slate-700 hover:bg-slate-200"
-                >
-                  <CheckCircle2 className="h-4 w-4" />
-                  <Building2 className="h-4 w-4" />
-                  Acknowledge
-                </button>
-              </div>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 py-4 text-sm font-extrabold text-white shadow-lg transition hover:bg-emerald-700"
+              >
+                <Truck className="h-5 w-5" />
+                MAIN DE RAHA HOON (I AM SUPPLYING)
+              </button>
             </form>
           </div>
         </div>
