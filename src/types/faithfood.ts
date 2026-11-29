@@ -66,6 +66,7 @@ export interface CmsConfig {
   email: string;
   website: string;
   phones: string[];
+  googleMapsApiKey?: string;
   indiaPackagePrice: string;
   saudiPackagePrice: string;
   offices: OfficeLocation[];

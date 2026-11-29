@@ -837,6 +837,20 @@ export default function MasterAdminPage() {
                       className="w-full rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-sm"
                     />
                   </div>
+                  <div className="sm:col-span-2">
+                    <label className="mb-1 block text-xs font-bold text-[#3B0A54]">
+                      Google Maps JavaScript API Key (Optional — also editable in Live GPS tab)
+                    </label>
+                    <input
+                      type="password"
+                      placeholder="AIzaSy..."
+                      value={cmsDraft.googleMapsApiKey || ''}
+                      onChange={(e) =>
+                        setCmsDraft({ ...cmsDraft, googleMapsApiKey: e.target.value })
+                      }
+                      className="w-full rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 font-mono text-sm"
+                    />
+                  </div>
                 </div>
               </div>
 
