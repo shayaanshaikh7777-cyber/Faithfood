@@ -105,7 +105,7 @@ export async function upsertStaffLocationSupabase(member: StaffMember): Promise<
       name: member.name,
       role: member.role,
       phone: member.phone,
-      active: member.active,
+      active: member.isOnlineDuty ?? member.active,
       assignment: member.assignment,
       assigned_building: member.assignedBuilding ?? null,
       status: member.status,

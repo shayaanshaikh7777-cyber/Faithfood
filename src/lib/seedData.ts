@@ -185,6 +185,11 @@ const SUPERVISOR_NAMES = [
   'AsifTamboli',
 ];
 
+export function formatDistanceLabel(meters: number): string {
+  if (meters >= 1000) return `${(meters / 1000).toFixed(2)} km`;
+  return `${meters} m`;
+}
+
 export function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
   const R = 6371000;
   const toRad = (deg: number) => (deg * Math.PI) / 180;

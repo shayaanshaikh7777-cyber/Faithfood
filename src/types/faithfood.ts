@@ -107,6 +107,7 @@ export interface StaffMember {
   phone: string;
   pin: string;
   active: boolean;
+  isOnlineDuty?: boolean;
   assignment: 'Building' | 'Central Kitchen' | 'Floating Rider';
   status: 'Available' | 'Delivering Shortage' | 'At Building';
   assignedBuilding?: number;
@@ -133,6 +134,8 @@ export interface EmergencyAlert {
   buildingNo: number;
   requesterStaffId?: string;
   requesterBuilding?: number;
+  requesterLat?: number;
+  requesterLng?: number;
   dayOfWeek?: DayOfWeek;
   mealType: MealType;
   itemName: string;

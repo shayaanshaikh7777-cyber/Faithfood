@@ -73,6 +73,7 @@ type ActionPayload =
       mapY: number;
       lat?: number;
       lng?: number;
+      isOnlineDuty?: boolean;
       assignedBuilding?: number;
     }
   | { type: 'UPDATE_BUILDING_COORDS'; buildingNo: number; lat: number; lng: number }
@@ -294,8 +295,9 @@ function applyAction(state: FaithFoodState, action: ActionPayload): { state: Fai
               mapY: Math.max(5, Math.min(95, action.mapY)),
               lat: action.lat ?? s.lat,
               lng: action.lng ?? s.lng,
+              isOnlineDuty: action.isOnlineDuty ?? s.isOnlineDuty ?? true,
               assignedBuilding: action.assignedBuilding ?? s.assignedBuilding,
-              lastSeen: 'Live GPS',
+              lastSeen: action.isOnlineDuty === false ? 'Offline' : 'Live • Just now',
             }
           : s
       );

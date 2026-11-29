@@ -61,9 +61,12 @@ export function EmergencyAlarmOverlay() {
 
         // 2. ZOMATO-STYLE GEOFENCING (0-300m Wave 1, 15s Wave 2 expansion)
         const reqBldg = state.buildings.find((b) => b.buildingNo === alert.buildingNo);
-        const dist = reqBldg
-          ? haversineMeters(currentStaff.lat, currentStaff.lng, reqBldg.lat, reqBldg.lng)
-          : 0;
+        const tLat = alert.requesterLat ?? reqBldg?.lat;
+        const tLng = alert.requesterLng ?? reqBldg?.lng;
+        const dist =
+          tLat !== undefined && tLng !== undefined
+            ? haversineMeters(currentStaff.lat, currentStaff.lng, tLat, tLng)
+            : 0;
         const elapsedSec = nowMs > 0 ? Math.floor((nowMs - new Date(alert.triggeredAt).getTime()) / 1000) : 0;
 
         if (elapsedSec < 15 && dist > 300) {
@@ -81,8 +84,10 @@ export function EmergencyAlarmOverlay() {
   const distanceToAlert = useMemo(() => {
     if (!topAlert || !currentStaff) return null;
     const reqBldg = state.buildings.find((b) => b.buildingNo === topAlert.buildingNo);
-    if (!reqBldg) return null;
-    return haversineMeters(currentStaff.lat, currentStaff.lng, reqBldg.lat, reqBldg.lng);
+    const tLat = topAlert.requesterLat ?? reqBldg?.lat;
+    const tLng = topAlert.requesterLng ?? reqBldg?.lng;
+    if (tLat === undefined || tLng === undefined) return null;
+    return haversineMeters(currentStaff.lat, currentStaff.lng, tLat, tLng);
   }, [topAlert, currentStaff, state.buildings]);
 
   useEffect(() => {

@@ -82,15 +82,21 @@ export default function StaffFieldAppPage() {
 
   const myBuilding = loggedInStaff?.assignedBuilding || 4;
 
-  // Real browser navigator.geolocation.watchPosition throttled every ~12s
+  // Real browser navigator.geolocation.watchPosition (non-Admin staff only)
   useEffect(() => {
-    if (!loggedInStaff || !gpsSharing || typeof navigator === 'undefined' || !('geolocation' in navigator))
+    if (
+      !loggedInStaff ||
+      loggedInStaff.role === 'Sub-Admin' ||
+      !gpsSharing ||
+      typeof navigator === 'undefined' ||
+      !('geolocation' in navigator)
+    )
       return;
     let lastPush = 0;
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
         const now = Date.now();
-        if (now - lastPush < 12000) return;
+        if (now - lastPush < 10000) return;
         lastPush = now;
         const lat = pos.coords.latitude;
         const lng = pos.coords.longitude;
@@ -103,6 +109,7 @@ export default function StaffFieldAppPage() {
           mapY: normY,
           lat,
           lng,
+          isOnlineDuty: true,
           assignedBuilding: myBuilding,
         });
         upsertStaffLocationSupabase({
@@ -111,8 +118,9 @@ export default function StaffFieldAppPage() {
           lng,
           mapX: normX,
           mapY: normY,
+          isOnlineDuty: true,
           assignedBuilding: myBuilding,
-          lastSeen: 'Just now',
+          lastSeen: 'Live • Just now',
         });
       },
       () => {},
@@ -298,13 +306,37 @@ export default function StaffFieldAppPage() {
     const summaryText = itemsPayload.map((i) => `${i.qty} ${i.unit} ${i.name}`).join(' & ');
     const primary = itemsPayload[0];
 
-      const res = await dispatchAction({
+    // Capture requester's exact current device GPS coordinates
+    let reqLat = loggedInStaff.lat;
+    let reqLng = loggedInStaff.lng;
+    if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 2000);
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            clearTimeout(timer);
+            reqLat = pos.coords.latitude;
+            reqLng = pos.coords.longitude;
+            resolve();
+          },
+          () => {
+            clearTimeout(timer);
+            resolve();
+          },
+          { enableHighAccuracy: true, timeout: 1800 }
+        );
+      });
+    }
+
+    const res = await dispatchAction({
       type: 'TRIGGER_ALERT',
       alert: {
         id: `ALT-${Date.now().toString().slice(-5)}`,
         buildingNo: myBuilding,
         requesterStaffId: loggedInStaff.id,
         requesterBuilding: myBuilding,
+        requesterLat: reqLat,
+        requesterLng: reqLng,
         dayOfWeek: selectedDay,
         mealType: selectedMeal,
         itemName: summaryText,
@@ -447,6 +479,18 @@ export default function StaffFieldAppPage() {
             <button
               type="button"
               onClick={() => {
+                dispatchAction({
+                  type: 'UPDATE_STAFF_LOCATION',
+                  staffId: loggedInStaff.id,
+                  mapX: loggedInStaff.mapX,
+                  mapY: loggedInStaff.mapY,
+                  isOnlineDuty: false,
+                });
+                upsertStaffLocationSupabase({
+                  ...loggedInStaff,
+                  isOnlineDuty: false,
+                  lastSeen: 'Offline',
+                });
                 sessionStorage.removeItem(STAFF_SESSION_KEY);
                 setLoggedInStaff(null);
               }}
@@ -465,7 +509,22 @@ export default function StaffFieldAppPage() {
         <div className="mt-3 flex flex-wrap gap-2">
           <button
             type="button"
-            onClick={() => setGpsSharing((v) => !v)}
+            onClick={() => {
+              const next = !gpsSharing;
+              setGpsSharing(next);
+              dispatchAction({
+                type: 'UPDATE_STAFF_LOCATION',
+                staffId: loggedInStaff.id,
+                mapX: loggedInStaff.mapX,
+                mapY: loggedInStaff.mapY,
+                isOnlineDuty: next,
+              });
+              upsertStaffLocationSupabase({
+                ...loggedInStaff,
+                isOnlineDuty: next,
+                lastSeen: next ? 'Live • Just now' : 'Offline',
+              });
+            }}
             className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-[11px] font-bold ${
               gpsSharing ? 'bg-emerald-500 text-white' : 'bg-white/10 text-[#F4EFE6]'
             }`}
@@ -654,9 +713,12 @@ export default function StaffFieldAppPage() {
               alert.requesterStaffId === loggedInStaff.id ||
               (alert.requesterBuilding ?? alert.buildingNo) === myBuilding;
             const reqBldg = state.buildings.find((b) => b.buildingNo === alert.buildingNo);
-            const distMeters = reqBldg
-              ? haversineMeters(loggedInStaff.lat, loggedInStaff.lng, reqBldg.lat, reqBldg.lng)
-              : null;
+            const targetLat = alert.requesterLat ?? reqBldg?.lat;
+            const targetLng = alert.requesterLng ?? reqBldg?.lng;
+            const distMeters =
+              targetLat !== undefined && targetLng !== undefined
+                ? haversineMeters(loggedInStaff.lat, loggedInStaff.lng, targetLat, targetLng)
+                : null;
 
             return (
               <div
@@ -689,6 +751,18 @@ export default function StaffFieldAppPage() {
                   NEEDED: {alert.itemName} • Building {alert.buildingNo} ({alert.dayOfWeek || selectedDay}{' '}
                   {alert.mealType})
                 </p>
+
+                {!isMyBuildingRequest && targetLat !== undefined && targetLng !== undefined && (
+                  <a
+                    href={`https://www.google.com/maps/dir/?api=1&destination=${targetLat},${targetLng}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="mt-2 inline-flex items-center gap-1.5 rounded-xl bg-[#F4EFE6] px-3 py-1.5 text-xs font-extrabold text-[#240436] hover:bg-[#FBBF24]"
+                  >
+                    <Navigation className="h-3.5 w-3.5 text-[#D97706]" />
+                    Navigate to Requester (Google Maps)
+                  </a>
+                )}
 
                 {alert.claimedByStaff && (
                   <p className="mt-1.5 rounded-xl bg-emerald-100 px-3 py-2 text-xs font-extrabold text-emerald-900">

@@ -62,6 +62,7 @@ type ActionPayload =
       mapY: number;
       lat?: number;
       lng?: number;
+      isOnlineDuty?: boolean;
       assignedBuilding?: number;
     }
   | { type: 'UPDATE_BUILDING_COORDS'; buildingNo: number; lat: number; lng: number }
