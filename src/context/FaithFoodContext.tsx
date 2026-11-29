@@ -12,6 +12,7 @@ import {
   MealType,
   ReviewGrade,
   ReviewLanguage,
+  StaffMember,
   WeeklyMenu,
 } from '@/types/faithfood';
 
@@ -65,6 +66,9 @@ type ActionPayload =
       paymentStatus?: '50% Advance' | 'Paid';
       tiffinStatus?: 'Issued' | 'Pending';
     }
+  | { type: 'UPSERT_STAFF'; member: StaffMember }
+  | { type: 'TOGGLE_STAFF_ACTIVE'; staffId: string }
+  | { type: 'DELETE_STAFF'; staffId: string }
   | { type: 'RESET_DEMO' };
 
 interface FaithFoodContextValue {

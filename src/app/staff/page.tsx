@@ -4,80 +4,94 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
+  BellRing,
   Building2,
   CheckCircle2,
   ClipboardCheck,
+  Clock,
   Flame,
+  Lock,
+  LogOut,
   MapPin,
   Navigation,
   PauseCircle,
   ShieldCheck,
   Truck,
+  Users,
   Volume2,
   VolumeX,
   Wifi,
   WifiOff,
 } from 'lucide-react';
 import { useFaithFood } from '@/context/FaithFoodContext';
-import { getCurrentDayName, getCurrentMealType, MEAL_TYPES } from '@/lib/seedData';
+import { DAYS_OF_WEEK, getSaudiTimeInfo, MEAL_TYPES } from '@/lib/seedData';
 import { emergencySiren } from '@/lib/audioSiren';
-import { AlertUrgency, MealType } from '@/types/faithfood';
+import { AlertUrgency, DayOfWeek, MealType, ShortageItemEntry, StaffMember } from '@/types/faithfood';
 
-const ONE_TAP_STAPLES = [
-  { label: '+50 Rumali Roti', item: 'Rumali Roti', qty: 50, unit: 'pcs' },
-  { label: '+100 Rumali Roti', item: 'Rumali Roti', qty: 100, unit: 'pcs' },
-  { label: '+1 Flask Tea', item: 'Tea', qty: 1, unit: 'flask' },
-  { label: '+1 Tray Sabzi/Dal/Rice', item: 'Sabzi / Dal / Rice', qty: 1, unit: 'tray' },
-];
+const STAFF_SESSION_KEY = 'ffi_staff_session_id_v1';
 
 export default function StaffFieldAppPage() {
   const { state, dispatchAction, isOnline, pendingOfflineCount } = useFaithFood();
 
-  const [myBuilding, setMyBuilding] = useState<number>(4);
-  const [staffId, setStaffId] = useState<string>('SUP01');
-  const [currentDay, setCurrentDay] = useState(() => 'Sunday' as ReturnType<typeof getCurrentDayName>);
-  const [mealType, setMealType] = useState<MealType>('Lunch');
-  const [itemName, setItemName] = useState('Rumali Roti');
-  const [qty, setQty] = useState(50);
-  const [unit, setUnit] = useState('pcs');
+  // Auth State
+  const [loggedInStaff, setLoggedInStaff] = useState<StaffMember | null>(null);
+  const [phoneInput, setPhoneInput] = useState('');
+  const [pinInput, setPinInput] = useState('');
+  const [loginError, setLoginError] = useState<string | null>(null);
+
+  // Saudi Time (AST) Auto Day/Meal + Manual Override
+  const [selectedDay, setSelectedDay] = useState<DayOfWeek>('Sunday');
+  const [selectedMeal, setSelectedMeal] = useState<MealType>('Lunch');
+  const [astTimeLabel, setAstTimeLabel] = useState<string>('AST');
+
+  // Smart Multi-Item & Plates Shortage Trigger
+  const [platesCount, setPlatesCount] = useState<number>(0);
+  const [selectedItems, setSelectedItems] = useState<Record<string, ShortageItemEntry>>({});
   const [urgency, setUrgency] = useState<AlertUrgency>('Critical');
   const [notice, setNotice] = useState<string | null>(null);
   const [audioUnlocked, setAudioUnlocked] = useState(false);
   const [sirenTesting, setSirenTesting] = useState(false);
 
-  // GPS Watch + Desktop Simulator
+  // GPS + Closing Stock
   const [gpsSharing, setGpsSharing] = useState(false);
   const [demoGpsSim, setDemoGpsSim] = useState(false);
-
-  // Quick Meal Closing Entry
-  const [closingMeal, setClosingMeal] = useState<MealType>('Lunch');
   const [closingDispatched, setClosingDispatched] = useState<number>(65);
   const [closingLeftover, setClosingLeftover] = useState<number>(3);
 
-  // Per-alert self-claim inputs
+  // Claim inputs
   const [claimQtyMap, setClaimQtyMap] = useState<Record<string, number>>({});
   const [claimEtaMap, setClaimEtaMap] = useState<Record<string, number>>({});
 
   useEffect(() => {
     Promise.resolve().then(() => {
-      const m = getCurrentMealType();
-      setCurrentDay(getCurrentDayName());
-      setMealType(m);
-      setClosingMeal(m);
+      const ast = getSaudiTimeInfo();
+      setSelectedDay(ast.day);
+      setSelectedMeal(ast.meal);
+      setAstTimeLabel(ast.timeLabel);
+
+      if (typeof sessionStorage !== 'undefined') {
+        const savedId = sessionStorage.getItem(STAFF_SESSION_KEY);
+        if (savedId) {
+          const found = state.staff.find((s) => s.id === savedId && s.active);
+          if (found) setLoggedInStaff(found);
+        }
+      }
     });
-  }, []);
+  }, [state.staff]);
+
+  const myBuilding = loggedInStaff?.assignedBuilding || 4;
 
   // Real browser navigator.geolocation.watchPosition
   useEffect(() => {
-    if (!gpsSharing || typeof navigator === 'undefined' || !('geolocation' in navigator)) return;
+    if (!loggedInStaff || !gpsSharing || typeof navigator === 'undefined' || !('geolocation' in navigator))
+      return;
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
-        // Normalize Makkah/Azizia lat/lng or any coords to 10-90 grid
         const normX = Math.abs(Math.round((pos.coords.longitude * 1000) % 80)) + 10;
         const normY = Math.abs(Math.round((pos.coords.latitude * 1000) % 80)) + 10;
         dispatchAction({
           type: 'UPDATE_STAFF_LOCATION',
-          staffId,
+          staffId: loggedInStaff.id,
           mapX: normX,
           mapY: normY,
           assignedBuilding: myBuilding,
@@ -87,80 +101,248 @@ export default function StaffFieldAppPage() {
       { enableHighAccuracy: true, maximumAge: 5000 }
     );
     return () => navigator.geolocation.clearWatch(watchId);
-  }, [gpsSharing, staffId, myBuilding, dispatchAction]);
+  }, [gpsSharing, loggedInStaff, myBuilding, dispatchAction]);
 
-  // Desktop Demo GPS Simulator
+  // Desktop GPS Demo Simulator
   useEffect(() => {
-    if (!demoGpsSim) return;
+    if (!loggedInStaff || !demoGpsSim) return;
     const id = setInterval(() => {
       const b = state.buildings.find((x) => x.buildingNo === myBuilding);
-      const jitterX = (b?.latOffset || 50) + (Math.random() * 8 - 4);
-      const jitterY = (b?.lngOffset || 50) + (Math.random() * 8 - 4);
       dispatchAction({
         type: 'UPDATE_STAFF_LOCATION',
-        staffId,
-        mapX: Math.round(jitterX),
-        mapY: Math.round(jitterY),
+        staffId: loggedInStaff.id,
+        mapX: Math.round((b?.latOffset || 50) + (Math.random() * 8 - 4)),
+        mapY: Math.round((b?.lngOffset || 50) + (Math.random() * 8 - 4)),
         assignedBuilding: myBuilding,
       });
     }, 3500);
     return () => clearInterval(id);
-  }, [demoGpsSim, myBuilding, staffId, state.buildings, dispatchAction]);
-
-  const todaysItems = state.menu[currentDay]?.[mealType] || [];
-  const unclaimedAlerts = state.alerts.filter((a) => a.status === 'Unclaimed');
+  }, [demoGpsSim, loggedInStaff, myBuilding, state.buildings, dispatchAction]);
 
   const showNotice = (msg: string) => {
     setNotice(msg);
     setTimeout(() => setNotice(null), 4000);
   };
 
+  const handleStaffLogin = (e: React.FormEvent) => {
+    e.preventDefault();
+    const found = state.staff.find(
+      (s) => s.active && s.phone.trim() === phoneInput.trim() && s.pin === pinInput.trim()
+    );
+    if (!found) {
+      setLoginError('Invalid Mobile Number or 4-Digit PIN (or account inactive).');
+      return;
+    }
+    setLoggedInStaff(found);
+    setLoginError(null);
+    sessionStorage.setItem(STAFF_SESSION_KEY, found.id);
+    emergencySiren.unlockAndArm();
+    setAudioUnlocked(true);
+  };
+
+  const handleQuickDemoLogin = (member: StaffMember) => {
+    setLoggedInStaff(member);
+    sessionStorage.setItem(STAFF_SESSION_KEY, member.id);
+    emergencySiren.unlockAndArm();
+    setAudioUnlocked(true);
+  };
+
+  // Staff Login Gate
+  if (!loggedInStaff) {
+    return (
+      <div className="islamic-pattern flex min-h-[82vh] items-center justify-center px-4 py-10">
+        <div className="glass-purple w-full max-w-md rounded-3xl p-7 text-white shadow-2xl">
+          <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#FBBF24] text-[#160222]">
+            <Lock className="h-6 w-6" />
+          </div>
+          <h1 className="text-center font-serif-display text-2xl font-extrabold text-[#FBBF24]">
+            Staff Field App Login
+          </h1>
+          <p className="mt-1 text-center text-xs text-[#F4EFE6]">
+            Login with your Mobile Number &amp; 4-Digit PIN
+          </p>
+
+          <form onSubmit={handleStaffLogin} className="mt-5 space-y-3">
+            <input
+              type="tel"
+              required
+              placeholder="Mobile Number (e.g. 0582995201)"
+              value={phoneInput}
+              onChange={(e) => setPhoneInput(e.target.value)}
+              className="min-h-[46px] w-full rounded-xl border border-[#FBBF24]/40 bg-[#160222] px-4 py-2.5 text-sm font-bold text-white"
+            />
+            <input
+              type="password"
+              inputMode="numeric"
+              required
+              maxLength={4}
+              placeholder="4-Digit PIN (e.g. 1111)"
+              value={pinInput}
+              onChange={(e) => setPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
+              className="min-h-[46px] w-full rounded-xl border border-[#FBBF24]/40 bg-[#160222] px-4 py-2.5 text-center text-lg font-extrabold tracking-[0.4em] text-[#FBBF24]"
+            />
+            {loginError && <p className="text-center text-xs font-bold text-rose-300">{loginError}</p>}
+            <button
+              type="submit"
+              className="w-full rounded-xl bg-gradient-to-r from-[#FBBF24] to-[#F39C12] py-3 text-sm font-extrabold text-[#160222]"
+            >
+              Login to Staff Portal
+            </button>
+          </form>
+
+          {/* Quick Demo Role Selector */}
+          <div className="mt-5 border-t border-white/15 pt-4">
+            <p className="mb-2 text-center text-[10px] font-extrabold uppercase tracking-wider text-[#FBBF24]">
+              Quick Demo Role Login (For Testing)
+            </p>
+            <div className="grid gap-1.5">
+              {state.staff
+                .filter((s) => s.active)
+                .slice(0, 4)
+                .map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => handleQuickDemoLogin(s)}
+                    className="flex items-center justify-between rounded-xl bg-white/10 px-3 py-2 text-left text-xs font-bold hover:bg-white/20"
+                  >
+                    <span>
+                      {s.name} ({s.role})
+                    </span>
+                    <span className="text-[10px] text-[#FBBF24]">
+                      {s.assignedBuilding ? `Bldg #${s.assignedBuilding}` : s.assignment}
+                    </span>
+                  </button>
+                ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const autoMenuDishes = state.menu[selectedDay]?.[selectedMeal] || [];
+  const unclaimedAlerts = state.alerts.filter((a) => a.status === 'Unclaimed');
+
+  const adjustItemQty = (name: string, delta: number, unit = 'pcs') => {
+    setSelectedItems((prev) => {
+      const current = prev[name]?.qty || 0;
+      const nextQty = Math.max(0, current + delta);
+      if (nextQty === 0) {
+        const copy = { ...prev };
+        delete copy[name];
+        return copy;
+      }
+      return { ...prev, [name]: { name, qty: nextQty, unit } };
+    });
+  };
+
+  const selectedEntries = Object.values(selectedItems);
+
+  const handleSendEmergencyAlarm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await emergencySiren.unlockAndArm();
+    setAudioUnlocked(true);
+
+    const itemsPayload: ShortageItemEntry[] = [...selectedEntries];
+    if (platesCount > 0) {
+      itemsPayload.unshift({ name: 'Full Meal Plates', qty: platesCount, unit: 'plates' });
+    }
+    if (itemsPayload.length === 0) {
+      itemsPayload.push({ name: 'Rumali Roti', qty: 50, unit: 'pcs' });
+    }
+
+    const summaryText = itemsPayload.map((i) => `${i.qty} ${i.unit} ${i.name}`).join(' & ');
+    const primary = itemsPayload[0];
+
+    const res = await dispatchAction({
+      type: 'TRIGGER_ALERT',
+      alert: {
+        id: `ALT-${Date.now().toString().slice(-5)}`,
+        buildingNo: myBuilding,
+        dayOfWeek: selectedDay,
+        mealType: selectedMeal,
+        itemName: summaryText,
+        shortageQty: primary.qty,
+        unit: primary.unit,
+        platesCount: platesCount > 0 ? platesCount : undefined,
+        items: itemsPayload,
+        remainingQty: primary.qty,
+        urgency,
+        status: 'Unclaimed',
+        triggeredBy: `${loggedInStaff.name} (Bldg #${myBuilding})`,
+        triggeredAt: new Date().toISOString(),
+      },
+    });
+
+    if (res.ok) {
+      setSelectedItems({});
+      setPlatesCount(0);
+      showNotice(
+        res.offlineQueued
+          ? 'Offline Queued — Alarm will broadcast automatically when internet returns!'
+          : `LOUD EMERGENCY ALARM SENT TO ALL 30 BUILDINGS & ADMIN!`
+      );
+    }
+  };
+
   return (
     <div className="mx-auto max-w-2xl px-4 py-6 sm:px-6">
-      {/* 5-Day Mina, Muzdalifah & Arafat Pause Banner */}
+      {/* Prominent Activate Loud Alarm & Background Alerts Banner */}
+      {!audioUnlocked && (
+        <button
+          type="button"
+          onClick={async () => {
+            await emergencySiren.unlockAndArm();
+            setAudioUnlocked(true);
+          }}
+          className="mb-4 flex w-full items-center justify-center gap-2 rounded-2xl border-2 border-[#FBBF24] bg-[#240436] px-4 py-3.5 text-xs font-extrabold text-[#FBBF24] shadow-lg"
+        >
+          <BellRing className="h-5 w-5 animate-bounce" />
+          ACTIVATE LOUD ALARM, SCREEN WAKE-LOCK &amp; BACKGROUND ALERTS
+        </button>
+      )}
+
+      {/* 5-Day Mina Pause Banner */}
       {state.minaPauseActive && (
         <div className="mb-4 flex items-center gap-3 rounded-2xl border-2 border-[#F39C12] bg-amber-50 p-4 text-[#240436] shadow">
           <PauseCircle className="h-6 w-6 shrink-0 text-[#D97706]" />
-          <div>
-            <p className="text-xs font-extrabold uppercase">
-              Mina, Muzdalifah &amp; Arafat 5-Day Mode ACTIVE
-            </p>
-            <p className="text-[11px] font-medium">
-              Regular Azizia building meal dispatches are paused by Admin during the 5 Hajj days.
-            </p>
-          </div>
+          <p className="text-xs font-extrabold">
+            Mina, Muzdalifah &amp; Arafat 5-Day Mode ACTIVE — Azizia dispatches paused by Admin.
+          </p>
         </div>
       )}
 
       {/* Flashing Priority Banner on Staff Screens */}
       {unclaimedAlerts.length > 0 && (
-        <div className="emergency-pulse mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-gradient-to-r from-red-700 via-red-600 to-[#F39C12] p-4 text-white shadow-xl">
-          <div className="flex items-center gap-2">
+        <div className="emergency-pulse mb-4 rounded-2xl bg-gradient-to-r from-red-700 via-red-600 to-[#F39C12] p-4 text-white shadow-xl">
+          <div className="flex items-center gap-2.5">
             <AlertTriangle className="h-6 w-6 animate-bounce text-[#FBBF24]" />
             <div>
               <p className="text-xs font-extrabold uppercase">
-                URGENT: {unclaimedAlerts.length} BUILDING SHORTAGE(S)
+                URGENT: Building #{unclaimedAlerts[0].buildingNo} needs {unclaimedAlerts[0].itemName} (
+                {unclaimedAlerts[0].dayOfWeek || selectedDay} {unclaimedAlerts[0].mealType})
               </p>
               <p className="text-[11px] font-semibold">
-                Building #{unclaimedAlerts.map((a) => a.buildingNo).join(', #')} needs immediate help!
+                Tap &ldquo;MAIN DE RAHA HOON&rdquo; below if your building can supply!
               </p>
             </div>
           </div>
         </div>
       )}
 
-      {/* Staff Mobile Header */}
+      {/* Locked Staff Header */}
       <div className="mb-5 rounded-3xl bg-[#240436] p-5 text-white shadow-xl">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FBBF24] px-3 py-0.5 text-[10px] font-extrabold text-[#160222]">
             <Building2 className="h-3.5 w-3.5" />
-            STAFF FIELD APP
+            {loggedInStaff.role.toUpperCase()}
           </span>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => {
-                emergencySiren.unlock();
+                emergencySiren.unlockAndArm();
                 setAudioUnlocked(true);
                 if (sirenTesting) {
                   emergencySiren.stop();
@@ -170,77 +352,55 @@ export default function StaffFieldAppPage() {
                   setSirenTesting(true);
                 }
               }}
-              className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[10px] font-extrabold ${
-                sirenTesting
-                  ? 'bg-red-600 text-white animate-pulse'
-                  : audioUnlocked
-                  ? 'bg-emerald-600 text-white'
-                  : 'bg-[#FBBF24] text-[#160222]'
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-extrabold ${
+                sirenTesting ? 'bg-red-600 text-white animate-pulse' : 'bg-white/15 text-[#FBBF24]'
               }`}
             >
               {sirenTesting ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
-              {sirenTesting ? 'Stop Siren' : audioUnlocked ? 'Audio Armed' : 'Enable Audio / Test Siren'}
+              {sirenTesting ? 'Stop Test' : 'Test Siren'}
             </button>
-            <span className="inline-flex items-center gap-1 text-xs font-bold text-[#F4EFE6]">
+            <span className="inline-flex items-center gap-1 text-xs font-bold">
               {isOnline ? <Wifi className="h-3.5 w-3.5 text-emerald-400" /> : <WifiOff className="h-3.5 w-3.5 text-amber-400" />}
               {isOnline ? 'Online' : `Offline (${pendingOfflineCount})`}
             </span>
+            <button
+              type="button"
+              onClick={() => {
+                sessionStorage.removeItem(STAFF_SESSION_KEY);
+                setLoggedInStaff(null);
+              }}
+              className="rounded-lg bg-rose-600/80 p-1.5 text-white"
+              aria-label="Logout"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+            </button>
           </div>
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-          <h1 className="font-serif-display text-xl font-extrabold text-white">
-            Building #{String(myBuilding).padStart(2, '0')} Supervisor
-          </h1>
-          <div className="flex gap-2">
-            <select
-              aria-label="Supervisor ID"
-              value={staffId}
-              onChange={(e) => setStaffId(e.target.value)}
-              className="rounded-xl border border-white/20 bg-[#160222] px-2.5 py-2 text-xs font-bold text-white"
-            >
-              {state.staff.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.id}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="Select Your Building"
-              value={myBuilding}
-              onChange={(e) => setMyBuilding(Number(e.target.value))}
-              className="rounded-xl border border-[#FBBF24]/50 bg-[#160222] px-3 py-2 text-xs font-extrabold text-[#FBBF24]"
-            >
-              {state.buildings.map((b) => (
-                <option key={b.buildingNo} value={b.buildingNo}>
-                  Building #{String(b.buildingNo).padStart(2, '0')}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
+        <h1 className="mt-2 font-serif-display text-xl font-extrabold text-white">
+          {loggedInStaff.name} • Building #{String(myBuilding).padStart(2, '0')}
+        </h1>
 
-        {/* Live GPS Sharing & Desktop Demo Simulator */}
-        <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-white/10 pt-3">
+        <div className="mt-3 flex flex-wrap gap-2">
           <button
             type="button"
             onClick={() => setGpsSharing((v) => !v)}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-extrabold ${
+            className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-[11px] font-bold ${
               gpsSharing ? 'bg-emerald-500 text-white' : 'bg-white/10 text-[#F4EFE6]'
             }`}
           >
             <MapPin className="h-3.5 w-3.5" />
-            {gpsSharing ? 'Live GPS Sharing ON' : 'Share Live GPS'}
+            {gpsSharing ? 'Live GPS ON' : 'Share Live GPS'}
           </button>
           <button
             type="button"
             onClick={() => setDemoGpsSim((v) => !v)}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-extrabold ${
+            className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-[11px] font-bold ${
               demoGpsSim ? 'bg-[#FBBF24] text-[#160222]' : 'bg-white/10 text-[#F4EFE6]'
             }`}
           >
             <Navigation className="h-3.5 w-3.5" />
-            {demoGpsSim ? 'GPS Demo Sim: ON' : 'Desktop GPS Simulator'}
+            {demoGpsSim ? 'GPS Sim: ON' : 'GPS Demo Sim'}
           </button>
         </div>
       </div>
@@ -252,88 +412,43 @@ export default function StaffFieldAppPage() {
         </div>
       )}
 
-      {/* Trigger Shortage Alert */}
+      {/* SMART DAY & MEAL AUTO-MENU SHORTAGE TRIGGER */}
       <form
-        onSubmit={async (e) => {
-          e.preventDefault();
-          emergencySiren.unlock();
-          const res = await dispatchAction({
-            type: 'TRIGGER_ALERT',
-            alert: {
-              id: `ALT-${Date.now().toString().slice(-5)}`,
-              buildingNo: myBuilding,
-              mealType,
-              itemName,
-              shortageQty: qty,
-              unit,
-              remainingQty: qty,
-              urgency,
-              status: 'Unclaimed',
-              triggeredBy: `Building #${myBuilding} Supervisor`,
-              triggeredAt: new Date().toISOString(),
-            },
-          });
-          if (res.ok) {
-            showNotice(
-              res.offlineQueued
-                ? 'Saved offline — will broadcast alarm when internet returns!'
-                : `Emergency Alarm broadcasted for Building #${myBuilding}!`
-            );
-          }
-        }}
+        onSubmit={handleSendEmergencyAlarm}
         className="glass-card mb-6 space-y-4 rounded-3xl border-2 border-red-200 p-5"
       >
-        <div className="flex items-center gap-2 text-red-700">
-          <Flame className="h-5 w-5" />
-          <h2 className="font-serif-display text-lg font-extrabold">Send Food Shortage Alarm</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-red-700">
+            <Flame className="h-5 w-5" />
+            <h2 className="font-serif-display text-lg font-extrabold">
+              Smart Day/Meal Shortage Trigger
+            </h2>
+          </div>
+          <span className="inline-flex items-center gap-1 rounded-full bg-[#F4EFE6] px-2.5 py-1 text-[10px] font-extrabold text-[#3B0A54]">
+            <Clock className="h-3 w-3 text-[#D97706]" />
+            {astTimeLabel}
+          </span>
         </div>
 
-        <div className="flex flex-wrap gap-1.5">
-          {ONE_TAP_STAPLES.map((s) => (
-            <button
-              key={s.label}
-              type="button"
-              onClick={() => {
-                setItemName(s.item);
-                setQty(s.qty);
-                setUnit(s.unit);
-              }}
-              className={`rounded-full px-3 py-1.5 text-xs font-extrabold transition ${
-                itemName === s.item && qty === s.qty
-                  ? 'bg-red-600 text-white'
-                  : 'bg-[#FBBF24]/25 text-[#240436] hover:bg-[#FBBF24]'
-              }`}
-            >
-              {s.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex flex-wrap gap-1.5">
-          {todaysItems.map((d) => (
-            <button
-              key={d.id}
-              type="button"
-              onClick={() => {
-                setItemName(d.name);
-                setQty(1);
-                setUnit('tray');
-              }}
-              className={`rounded-full px-3 py-1 text-xs font-bold ${
-                itemName === d.name ? 'bg-red-600 text-white' : 'bg-purple-100 text-[#3B0A54]'
-              }`}
-            >
-              {d.name}
-            </button>
-          ))}
-        </div>
-
-        <div className="grid grid-cols-2 gap-3">
+        {/* Auto-Detected Day & Meal Override */}
+        <div className="grid grid-cols-3 gap-2">
           <select
-            aria-label="Meal"
-            value={mealType}
-            onChange={(e) => setMealType(e.target.value as MealType)}
-            className="rounded-xl border border-[#E8DEC8] bg-white px-3 py-2.5 text-xs font-bold"
+            aria-label="Day of Week"
+            value={selectedDay}
+            onChange={(e) => setSelectedDay(e.target.value as DayOfWeek)}
+            className="rounded-xl border border-[#E8DEC8] bg-white px-2.5 py-2 text-xs font-bold"
+          >
+            {DAYS_OF_WEEK.map((d) => (
+              <option key={d} value={d}>
+                {d}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="Meal Window"
+            value={selectedMeal}
+            onChange={(e) => setSelectedMeal(e.target.value as MealType)}
+            className="rounded-xl border border-[#E8DEC8] bg-white px-2.5 py-2 text-xs font-bold"
           >
             {MEAL_TYPES.map((m) => (
               <option key={m} value={m}>
@@ -345,34 +460,95 @@ export default function StaffFieldAppPage() {
             aria-label="Urgency"
             value={urgency}
             onChange={(e) => setUrgency(e.target.value as AlertUrgency)}
-            className="rounded-xl border border-[#E8DEC8] bg-white px-3 py-2.5 text-xs font-bold"
+            className="rounded-xl border border-[#E8DEC8] bg-white px-2.5 py-2 text-xs font-bold"
           >
-            <option value="Critical">Critical Urgency</option>
-            <option value="High">High Urgency</option>
+            <option value="Critical">Critical</option>
+            <option value="High">High</option>
           </select>
-          <input
-            type="text"
-            required
-            value={itemName}
-            onChange={(e) => setItemName(e.target.value)}
-            className="rounded-xl border border-[#E8DEC8] bg-white px-3 py-2.5 text-sm font-bold"
-          />
-          <div className="flex gap-2">
+        </div>
+
+        {/* Headcount / Plates Option */}
+        <div className="rounded-2xl border border-[#F39C12]/40 bg-[#F4EFE6] p-3.5">
+          <label htmlFor="plates-cnt" className="mb-1 flex items-center gap-1.5 text-xs font-extrabold text-[#240436]">
+            <Users className="h-4 w-4 text-[#D97706]" />
+            Full Meal Plates — Kitne Logon Ka Khana Kam Pada?
+          </label>
+          <div className="flex items-center gap-2">
             <input
+              id="plates-cnt"
               type="number"
-              min={1}
-              required
-              value={qty}
-              onChange={(e) => setQty(Number(e.target.value))}
-              className="w-1/2 rounded-xl border border-[#E8DEC8] bg-white px-3 py-2.5 text-sm font-bold"
+              min={0}
+              placeholder="e.g. 15 Plates"
+              value={platesCount || ''}
+              onChange={(e) => setPlatesCount(Math.max(0, Number(e.target.value)))}
+              className="w-28 rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-sm font-extrabold"
             />
-            <input
-              type="text"
-              required
-              value={unit}
-              onChange={(e) => setUnit(e.target.value)}
-              className="w-1/2 rounded-xl border border-[#E8DEC8] bg-white px-3 py-2.5 text-sm"
-            />
+            {[10, 15, 25, 50].map((n) => (
+              <button
+                key={n}
+                type="button"
+                onClick={() => setPlatesCount(n)}
+                className={`rounded-lg px-2.5 py-1.5 text-xs font-bold ${
+                  platesCount === n ? 'bg-[#240436] text-[#FBBF24]' : 'bg-white text-[#240436]'
+                }`}
+              >
+                {n}
+              </button>
+            ))}
+          </div>
+          {platesCount > 0 && (
+            <p className="mt-1.5 text-[11px] font-bold text-[#531274]">
+              Auto-Calculated: ~{platesCount * 3} Rumali Roti + {(platesCount * 0.25).toFixed(1)} kg Rice &amp; Gravy
+            </p>
+          )}
+        </div>
+
+        {/* Dynamic Auto-Loaded CMS Menu Dishes for Selected Day + Meal */}
+        <div className="space-y-2">
+          <p className="text-[11px] font-extrabold uppercase text-[#531274]">
+            {selectedDay} {selectedMeal} Menu Items (Tap +10 / +25 / +50 / +100):
+          </p>
+          <div className="space-y-2">
+            {autoMenuDishes.map((dish) => {
+              const cur = selectedItems[dish.name]?.qty || 0;
+              const isRoti = dish.name.toLowerCase().includes('roti');
+              const unitLabel = isRoti ? 'pcs' : dish.name.toLowerCase().includes('tea') ? 'flasks' : 'trays';
+              const increments = isRoti ? [10, 25, 50, 100] : [1, 2, 5];
+
+              return (
+                <div
+                  key={dish.id}
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border p-2.5 ${
+                    cur > 0 ? 'border-red-400 bg-red-50' : 'border-[#E8DEC8] bg-white'
+                  }`}
+                >
+                  <span className="text-xs font-extrabold text-[#240436]">
+                    {dish.name} {cur > 0 && <span className="text-red-700">({cur} {unitLabel})</span>}
+                  </span>
+                  <div className="flex flex-wrap gap-1">
+                    {increments.map((inc) => (
+                      <button
+                        key={inc}
+                        type="button"
+                        onClick={() => adjustItemQty(dish.name, inc, unitLabel)}
+                        className="rounded-lg bg-[#F4EFE6] px-2 py-1 text-[11px] font-extrabold text-[#240436] hover:bg-[#FBBF24]"
+                      >
+                        +{inc}
+                      </button>
+                    ))}
+                    {cur > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => adjustItemQty(dish.name, -cur, unitLabel)}
+                        className="rounded-lg bg-rose-100 px-2 py-1 text-[11px] font-bold text-rose-700"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
 
@@ -381,86 +557,116 @@ export default function StaffFieldAppPage() {
           className="emergency-pulse inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-red-600 px-5 py-4 text-sm font-extrabold text-white shadow-xl hover:bg-red-700"
         >
           <AlertTriangle className="h-5 w-5 text-[#FBBF24]" />
-          SEND EMERGENCY ALARM
+          SEND EMERGENCY ALARM TO ALL STAFF &amp; ADMIN
         </button>
       </form>
 
-      {/* Active Alerts to Claim ("MAIN DE RAHA HOON") */}
+      {/* ACTIVE ALERTS ("MAIN DE RAHA HOON" + "RECEIVED / RESOLVED") */}
       <div className="mb-6 space-y-3">
         <h2 className="font-serif-display text-lg font-extrabold text-[#240436]">
-          Active 30-Building Alerts ({state.alerts.filter((a) => a.status !== 'Delivered').length})
+          Live 30-Building Shortage Board ({state.alerts.filter((a) => a.status !== 'Delivered').length})
         </h2>
         {state.alerts
           .filter((a) => a.status !== 'Delivered')
-          .map((alert) => (
-            <div key={alert.id} className="glass-card rounded-2xl p-4">
-              <div className="flex items-center justify-between gap-2">
-                <span className="rounded-lg bg-[#240436] px-2.5 py-1 text-xs font-extrabold text-[#FBBF24]">
-                  Building #{String(alert.buildingNo).padStart(2, '0')}
-                </span>
-                <span className="text-xs font-extrabold text-red-700">
-                  {alert.status === 'Claimed' && alert.claimedByBuilding
-                    ? `CLAIMED BY BLDG #${alert.claimedByBuilding}`
-                    : alert.status.toUpperCase()}
-                </span>
-              </div>
-              <p className="mt-2 font-bold text-[#160222]">
-                {alert.remainingQty} {alert.unit} — {alert.itemName} ({alert.mealType})
-              </p>
+          .map((alert) => {
+            const isMyBuildingRequest = alert.buildingNo === myBuilding;
+            return (
+              <div
+                key={alert.id}
+                className={`glass-card rounded-2xl border-l-4 p-4 ${
+                  alert.status === 'Unclaimed' ? 'border-l-red-600 bg-red-50/40' : 'border-l-emerald-600'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="rounded-lg bg-[#240436] px-2.5 py-1 text-xs font-extrabold text-[#FBBF24]">
+                    Building #{String(alert.buildingNo).padStart(2, '0')}
+                  </span>
+                  <span className="text-xs font-extrabold text-red-700">
+                    {alert.status.toUpperCase()}
+                  </span>
+                </div>
+                <p className="mt-2 text-sm font-extrabold text-[#160222]">
+                  URGENT: Building {alert.buildingNo} needs {alert.itemName} ({alert.dayOfWeek || selectedDay}{' '}
+                  {alert.mealType})
+                </p>
 
-              {alert.status === 'Unclaimed' && (
-                <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl bg-[#F4EFE6] p-2.5">
-                  <input
-                    type="number"
-                    min={1}
-                    max={alert.remainingQty}
-                    aria-label="Supply quantity"
-                    value={claimQtyMap[alert.id] ?? alert.remainingQty}
-                    onChange={(e) =>
-                      setClaimQtyMap({ ...claimQtyMap, [alert.id]: Number(e.target.value) })
-                    }
-                    className="w-20 rounded-lg border border-[#E8DEC8] bg-white px-2 py-1.5 text-xs font-bold"
-                  />
-                  <span className="text-xs font-semibold text-[#531274]">{alert.unit} • ETA</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={60}
-                    aria-label="ETA minutes"
-                    value={claimEtaMap[alert.id] ?? 5}
-                    onChange={(e) =>
-                      setClaimEtaMap({ ...claimEtaMap, [alert.id]: Number(e.target.value) })
-                    }
-                    className="w-16 rounded-lg border border-[#E8DEC8] bg-white px-2 py-1.5 text-xs font-bold"
-                  />
-                  <span className="text-xs font-semibold text-[#531274]">min</span>
+                {alert.claimedByStaff && (
+                  <p className="mt-1.5 rounded-xl bg-emerald-100 px-3 py-2 text-xs font-extrabold text-emerald-900">
+                    Claimed by {alert.claimedByStaff} (Building {alert.claimedByBuilding}) — Reaching Building{' '}
+                    {alert.buildingNo} in {alert.etaMinutes} mins
+                  </p>
+                )}
+
+                {alert.status === 'Unclaimed' && !isMyBuildingRequest && (
+                  <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl bg-[#F4EFE6] p-2.5">
+                    <input
+                      type="number"
+                      min={1}
+                      aria-label="Supply quantity"
+                      value={claimQtyMap[alert.id] ?? alert.remainingQty}
+                      onChange={(e) =>
+                        setClaimQtyMap({ ...claimQtyMap, [alert.id]: Number(e.target.value) })
+                      }
+                      className="w-20 rounded-lg border border-[#E8DEC8] bg-white px-2 py-1.5 text-xs font-bold"
+                    />
+                    <span className="text-xs font-semibold text-[#531274]">{alert.unit} • ETA</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={60}
+                      aria-label="ETA minutes"
+                      value={claimEtaMap[alert.id] ?? 5}
+                      onChange={(e) =>
+                        setClaimEtaMap({ ...claimEtaMap, [alert.id]: Number(e.target.value) })
+                      }
+                      className="w-16 rounded-lg border border-[#E8DEC8] bg-white px-2 py-1.5 text-xs font-bold"
+                    />
+                    <span className="text-xs font-semibold text-[#531274]">min</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cQty = claimQtyMap[alert.id] ?? alert.remainingQty;
+                        const cEta = claimEtaMap[alert.id] ?? 5;
+                        emergencySiren.stop();
+                        dispatchAction({
+                          type: 'CLAIM_ALERT',
+                          alertId: alert.id,
+                          claimedByBuilding: myBuilding,
+                          claimedByStaff: loggedInStaff.name,
+                          claimedQty: Math.min(cQty, alert.remainingQty),
+                          etaMinutes: cEta,
+                        });
+                        showNotice(`Claimed by ${loggedInStaff.name} (Building ${myBuilding}) — ETA ${cEta} mins`);
+                      }}
+                      className="ml-auto inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white shadow hover:bg-emerald-700"
+                    >
+                      <Truck className="h-4 w-4" />
+                      MAIN DE RAHA HOON (I AM SUPPLYING)
+                    </button>
+                  </div>
+                )}
+
+                {isMyBuildingRequest && alert.status !== 'Delivered' && (
                   <button
                     type="button"
                     onClick={() => {
-                      const cQty = claimQtyMap[alert.id] ?? alert.remainingQty;
-                      const cEta = claimEtaMap[alert.id] ?? 5;
                       emergencySiren.stop();
                       dispatchAction({
-                        type: 'CLAIM_ALERT',
+                        type: 'UPDATE_ALERT_STATUS',
                         alertId: alert.id,
-                        claimedByBuilding: myBuilding,
-                        claimedByStaff: `Building #${myBuilding} Supervisor`,
-                        claimedQty: Math.min(cQty, alert.remainingQty),
-                        etaMinutes: cEta,
+                        status: 'Delivered',
                       });
-                      showNotice(
-                        `Claimed ${Math.min(cQty, alert.remainingQty)} ${alert.unit} for Building #${alert.buildingNo} (ETA ${cEta}m)`
-                      );
+                      showNotice(`Building #${myBuilding} marked alert as RECEIVED / RESOLVED!`);
                     }}
-                    className="ml-auto inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white shadow hover:bg-emerald-700"
+                    className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#240436] px-4 py-2.5 text-xs font-extrabold text-[#FBBF24]"
                   >
-                    <Truck className="h-4 w-4" />
-                    MAIN DE RAHA HOON (I WILL SUPPLY)
+                    <CheckCircle2 className="h-4 w-4" />
+                    RECEIVED / RESOLVED (STOP ALARM)
                   </button>
-                </div>
-              )}
-            </div>
-          ))}
+                )}
+              </div>
+            );
+          })}
       </div>
 
       {/* Quick Meal Closing Leftover Entry */}
@@ -468,11 +674,11 @@ export default function StaffFieldAppPage() {
         onSubmit={async (e) => {
           e.preventDefault();
           const b = state.buildings.find((x) => x.buildingNo === myBuilding);
-          const res = await dispatchAction({
+          await dispatchAction({
             type: 'UPSERT_INVENTORY',
             record: {
               buildingNo: myBuilding,
-              mealType: closingMeal,
+              mealType: selectedMeal,
               date: new Date().toISOString().slice(0, 10),
               activeHajjis: b?.activeHajjis || 160,
               dispatchedQty: closingDispatched,
@@ -482,13 +688,7 @@ export default function StaffFieldAppPage() {
               unit: 'kg',
             },
           });
-          if (res.ok) {
-            showNotice(
-              res.offlineQueued
-                ? `Closing leftover saved offline for Building #${myBuilding}`
-                : `Logged ${closingMeal} closing stock for Building #${myBuilding}!`
-            );
-          }
+          showNotice(`Logged ${selectedMeal} closing leftover for Building #${myBuilding}!`);
         }}
         className="glass-card space-y-3 rounded-3xl p-5"
       >
@@ -498,22 +698,7 @@ export default function StaffFieldAppPage() {
             Meal Closing Leftover Entry (Bldg #{String(myBuilding).padStart(2, '0')})
           </h2>
         </div>
-        <div className="grid grid-cols-3 gap-2">
-          <div>
-            <label className="mb-1 block text-[11px] font-bold text-[#531274]">Meal</label>
-            <select
-              aria-label="Closing Meal"
-              value={closingMeal}
-              onChange={(e) => setClosingMeal(e.target.value as MealType)}
-              className="w-full rounded-xl border border-[#E8DEC8] bg-white px-2.5 py-2 text-xs font-bold"
-            >
-              {MEAL_TYPES.filter((m) => m !== 'Evening Refreshment').map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-            </select>
-          </div>
+        <div className="grid grid-cols-2 gap-3">
           <div>
             <label className="mb-1 block text-[11px] font-bold text-[#531274]">Dispatched (kg)</label>
             <input
@@ -521,7 +706,7 @@ export default function StaffFieldAppPage() {
               min={0}
               value={closingDispatched}
               onChange={(e) => setClosingDispatched(Number(e.target.value))}
-              className="w-full rounded-xl border border-[#E8DEC8] bg-white px-2.5 py-2 text-xs font-bold"
+              className="w-full rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-bold"
             />
           </div>
           <div>
@@ -531,7 +716,7 @@ export default function StaffFieldAppPage() {
               min={0}
               value={closingLeftover}
               onChange={(e) => setClosingLeftover(Number(e.target.value))}
-              className="w-full rounded-xl border border-[#E8DEC8] bg-white px-2.5 py-2 text-xs font-bold"
+              className="w-full rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-bold"
             />
           </div>
         </div>

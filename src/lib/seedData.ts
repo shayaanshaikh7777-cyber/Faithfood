@@ -207,8 +207,11 @@ export const INITIAL_STAFF: StaffMember[] = [
   {
     id: 'SUP01',
     name: 'Imran Shaikh',
-    role: 'Supervisor',
-    phone: '+966 58 299 5201',
+    role: 'Building Supervisor',
+    phone: '0582995201',
+    pin: '1111',
+    active: true,
+    assignment: 'Building',
     status: 'At Building',
     assignedBuilding: 4,
     mapX: 54,
@@ -218,9 +221,12 @@ export const INITIAL_STAFF: StaffMember[] = [
   },
   {
     id: 'SUP02',
-    name: 'Salman Khan',
-    role: 'Supervisor',
-    phone: '+966 58 299 5202',
+    name: 'Bilal Qureshi',
+    role: 'Building Supervisor',
+    phone: '0582995202',
+    pin: '2222',
+    active: true,
+    assignment: 'Building',
     status: 'Available',
     assignedBuilding: 12,
     mapX: 82,
@@ -231,20 +237,26 @@ export const INITIAL_STAFF: StaffMember[] = [
   {
     id: 'SUP03',
     name: 'Tariq Ansari',
-    role: 'Supervisor',
-    phone: '+966 58 299 5203',
+    role: 'Building Supervisor',
+    phone: '0582995203',
+    pin: '3333',
+    active: true,
+    assignment: 'Building',
     status: 'At Building',
-    assignedBuilding: 19,
-    mapX: 16,
-    mapY: 68,
+    assignedBuilding: 14,
+    mapX: 36,
+    mapY: 54,
     batteryPct: 74,
     lastSeen: '2 mins ago',
   },
   {
     id: 'VAN01',
-    name: 'Kitchen Van Alpha (Haji Bilal)',
-    role: 'Kitchen Van',
-    phone: '+966 58 299 5210',
+    name: 'Haji Yusuf (Central Kitchen)',
+    role: 'Central Kitchen Head',
+    phone: '0582995210',
+    pin: '4444',
+    active: true,
+    assignment: 'Central Kitchen',
     status: 'Available',
     mapX: 48,
     mapY: 48,
@@ -253,23 +265,13 @@ export const INITIAL_STAFF: StaffMember[] = [
     lastSeen: 'Just now',
   },
   {
-    id: 'VAN02',
-    name: 'Kitchen Van Beta (Yusuf)',
-    role: 'Kitchen Van',
-    phone: '+966 58 299 5211',
-    status: 'Delivering Shortage',
-    assignedBuilding: 7,
-    mapX: 25,
-    mapY: 34,
-    vehicle: 'Hot-Box Van #KSA-402',
-    batteryPct: 81,
-    lastSeen: 'Just now',
-  },
-  {
     id: 'RIDER01',
     name: 'Rider Farhan',
-    role: 'Rider',
-    phone: '+966 58 299 5220',
+    role: 'Delivery Rider',
+    phone: '0582995220',
+    pin: '5555',
+    active: true,
+    assignment: 'Floating Rider',
     status: 'Available',
     mapX: 65,
     mapY: 58,
@@ -278,16 +280,18 @@ export const INITIAL_STAFF: StaffMember[] = [
     lastSeen: '3 mins ago',
   },
   {
-    id: 'RIDER02',
-    name: 'Rider Sameer',
-    role: 'Rider',
-    phone: '+966 58 299 5221',
+    id: 'SUB01',
+    name: 'Nadeem Sayyed',
+    role: 'Sub-Admin',
+    phone: '0582995230',
+    pin: '6666',
+    active: true,
+    assignment: 'Central Kitchen',
     status: 'Available',
-    mapX: 35,
-    mapY: 75,
-    vehicle: 'Express Bike #14',
-    batteryPct: 79,
-    lastSeen: '1 min ago',
+    mapX: 42,
+    mapY: 35,
+    batteryPct: 85,
+    lastSeen: 'Just now',
   },
 ];
 
@@ -497,13 +501,49 @@ export const INITIAL_STATE: FaithFoodState = {
 };
 
 export function getCurrentMealType(): MealType {
-  const hour = new Date().getHours();
-  if (hour >= 5 && hour < 11) return 'Breakfast';
-  if (hour >= 11 && hour < 16) return 'Lunch';
-  if (hour >= 16 && hour < 19) return 'Evening Refreshment';
-  return 'Dinner';
+  const { meal } = getSaudiTimeInfo();
+  return meal;
 }
 
 export function getCurrentDayName(): DayOfWeek {
-  return DAYS_OF_WEEK[new Date().getDay()];
+  const { day } = getSaudiTimeInfo();
+  return day;
+}
+
+export function getSaudiTimeInfo(): { day: DayOfWeek; meal: MealType; timeLabel: string } {
+  try {
+    const now = new Date();
+    const formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Riyadh',
+      weekday: 'long',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+    const parts = formatter.formatToParts(now);
+    const weekday = parts.find((p) => p.type === 'weekday')?.value as DayOfWeek | undefined;
+    const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? now.getHours());
+    const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? now.getMinutes());
+    const totalMins = hour * 60 + minute;
+
+    let meal: MealType = 'Dinner';
+    if (totalMins >= 5 * 60 + 30 && totalMins <= 10 * 60 + 30) {
+      meal = 'Breakfast';
+    } else if (totalMins >= 11 * 60 + 30 && totalMins <= 16 * 60) {
+      meal = 'Lunch';
+    } else if (totalMins > 16 * 60 && totalMins <= 18 * 60 + 30) {
+      meal = 'Evening Refreshment';
+    } else {
+      meal = 'Dinner';
+    }
+
+    const day: DayOfWeek = DAYS_OF_WEEK.includes(weekday as DayOfWeek)
+      ? (weekday as DayOfWeek)
+      : DAYS_OF_WEEK[now.getDay()];
+
+    const timeLabel = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')} AST`;
+    return { day, meal, timeLabel };
+  } catch {
+    return { day: DAYS_OF_WEEK[new Date().getDay()], meal: 'Lunch', timeLabel: 'AST' };
+  }
 }

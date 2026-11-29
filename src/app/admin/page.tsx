@@ -36,6 +36,7 @@ import {
   ShieldCheck,
   Trash2,
   Upload,
+  UserCog,
   Users,
   Volume2,
   VolumeX,
@@ -58,10 +59,12 @@ import {
   MealType,
   MenuDish,
   ReviewGrade,
+  StaffMember,
+  StaffRole,
   WeeklyMenu,
 } from '@/types/faithfood';
 
-type AdminTab = 'cms' | 'emergency' | 'inventory' | 'headcount' | 'gps' | 'reviews';
+type AdminTab = 'cms' | 'emergency' | 'inventory' | 'headcount' | 'gps' | 'staff' | 'reviews';
 
 const ADMIN_PIN = process.env.NEXT_PUBLIC_ADMIN_PIN || '7860';
 const SESSION_KEY = 'ffi_admin_authenticated_v1';
@@ -141,6 +144,15 @@ export default function MasterAdminPage() {
 
   // Tab 5: GPS State
   const [targetGpsBuilding, setTargetGpsBuilding] = useState(7);
+
+  // Staff & Roles Management State
+  const [staffEditId, setStaffEditId] = useState<string | null>(null);
+  const [stName, setStName] = useState('');
+  const [stPhone, setStPhone] = useState('');
+  const [stRole, setStRole] = useState<StaffRole>('Building Supervisor');
+  const [stAssignment, setStAssignment] = useState<StaffMember['assignment']>('Building');
+  const [stBuilding, setStBuilding] = useState<number>(1);
+  const [stPin, setStPin] = useState('1234');
 
   // Tab 6: Reviews Filter & WhatsApp Report
   const [revBldgFilter, setRevBldgFilter] = useState<number | 'ALL'>('ALL');
@@ -351,6 +363,7 @@ export default function MasterAdminPage() {
     { id: 'inventory', label: 'Inventory & Wastage', icon: <FileSpreadsheet className="h-4 w-4" /> },
     { id: 'headcount', label: 'Headcount & 5-Day Mode', icon: <Users className="h-4 w-4" /> },
     { id: 'gps', label: 'Live GPS Map', icon: <MapPin className="h-4 w-4" /> },
+    { id: 'staff', label: 'Staff & Roles', icon: <UserCog className="h-4 w-4" /> },
     { id: 'reviews', label: 'Reviews, QR & WhatsApp', icon: <QrCode className="h-4 w-4" /> },
   ];
 
@@ -1574,6 +1587,211 @@ export default function MasterAdminPage() {
                     </div>
                   );
                 })}
+              </div>
+            </div>
+          )}
+
+          {/* STAFF & ROLES MANAGEMENT TAB */}
+          {activeTab === 'staff' && (
+            <div className="space-y-6">
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!stName.trim() || !stPhone.trim() || stPin.trim().length !== 4) return;
+                  const bldgObj = state.buildings.find((b) => b.buildingNo === stBuilding);
+                  const member: StaffMember = {
+                    id: staffEditId || `STF-${Date.now().toString().slice(-4)}`,
+                    name: stName.trim(),
+                    phone: stPhone.trim(),
+                    role: stRole,
+                    pin: stPin.trim(),
+                    active: true,
+                    assignment: stAssignment,
+                    assignedBuilding: stAssignment === 'Building' ? stBuilding : undefined,
+                    status: stAssignment === 'Building' ? 'At Building' : 'Available',
+                    mapX: stAssignment === 'Building' && bldgObj ? bldgObj.latOffset : 50,
+                    mapY: stAssignment === 'Building' && bldgObj ? bldgObj.lngOffset : 50,
+                    batteryPct: 95,
+                    lastSeen: 'Just now',
+                  };
+                  await dispatchAction({ type: 'UPSERT_STAFF', member });
+                  showToast(staffEditId ? `Updated ${member.name}` : `Added ${member.name} (PIN: ${member.pin})`);
+                  setStaffEditId(null);
+                  setStName('');
+                  setStPhone('');
+                  setStPin('1234');
+                }}
+                className="glass-card space-y-4 rounded-3xl p-6"
+              >
+                <div className="flex items-center justify-between">
+                  <h2 className="font-serif-display text-xl font-extrabold text-[#240436]">
+                    {staffEditId ? 'Edit Staff Member' : 'Add Staff Member & Role'}
+                  </h2>
+                  {staffEditId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStaffEditId(null);
+                        setStName('');
+                        setStPhone('');
+                      }}
+                      className="text-xs font-bold text-rose-600"
+                    >
+                      Cancel Edit
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-[#3B0A54]">Full Name *</label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. Bilal Qureshi"
+                      value={stName}
+                      onChange={(e) => setStName(e.target.value)}
+                      className="w-full rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-[#3B0A54]">Mobile Number *</label>
+                    <input
+                      type="tel"
+                      required
+                      placeholder="0582995202"
+                      value={stPhone}
+                      onChange={(e) => setStPhone(e.target.value)}
+                      className="w-full rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-[#3B0A54]">4-Digit Login PIN *</label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={4}
+                      pattern="\d{4}"
+                      value={stPin}
+                      onChange={(e) => setStPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                      className="w-full rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-extrabold tracking-widest"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-[#3B0A54]">Role</label>
+                    <select
+                      aria-label="Role"
+                      value={stRole}
+                      onChange={(e) => setStRole(e.target.value as StaffRole)}
+                      className="w-full rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-bold"
+                    >
+                      <option value="Building Supervisor">Building Supervisor</option>
+                      <option value="Central Kitchen Head">Central Kitchen Head</option>
+                      <option value="Delivery Rider">Delivery Rider</option>
+                      <option value="Sub-Admin">Sub-Admin</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-[#3B0A54]">Assignment</label>
+                    <select
+                      aria-label="Assignment"
+                      value={stAssignment}
+                      onChange={(e) => setStAssignment(e.target.value as StaffMember['assignment'])}
+                      className="w-full rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-bold"
+                    >
+                      <option value="Building">Assigned Building (01–30)</option>
+                      <option value="Central Kitchen">Central Kitchen</option>
+                      <option value="Floating Rider">Floating Rider</option>
+                    </select>
+                  </div>
+                  {stAssignment === 'Building' && (
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-[#3B0A54]">Building #</label>
+                      <select
+                        aria-label="Building Number"
+                        value={stBuilding}
+                        onChange={(e) => setStBuilding(Number(e.target.value))}
+                        className="w-full rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-bold"
+                      >
+                        {state.buildings.map((b) => (
+                          <option key={b.buildingNo} value={b.buildingNo}>
+                            Building {String(b.buildingNo).padStart(2, '0')}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#240436] px-5 py-2.5 text-xs font-extrabold text-[#FBBF24]"
+                >
+                  <Plus className="h-4 w-4" />
+                  {staffEditId ? 'Update Staff Member' : 'Add Staff Member'}
+                </button>
+              </form>
+
+              <div className="glass-card space-y-3 rounded-3xl p-6">
+                <h3 className="font-serif-display text-lg font-extrabold text-[#240436]">
+                  Active &amp; Inactive Staff Directory ({state.staff.length})
+                </h3>
+                <div className="space-y-2.5">
+                  {state.staff.map((s) => (
+                    <div
+                      key={s.id}
+                      className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-3.5 ${
+                        s.active ? 'border-[#E8DEC8] bg-white' : 'bg-slate-100 opacity-60'
+                      }`}
+                    >
+                      <div className="text-xs">
+                        <p className="font-extrabold text-[#240436]">
+                          {s.name} <span className="rounded bg-[#F4EFE6] px-2 py-0.5 text-[10px]">{s.role}</span>
+                        </p>
+                        <p className="mt-0.5 text-[#531274]">
+                          📱 {s.phone} • PIN: <strong>{s.pin}</strong> •{' '}
+                          {s.assignment === 'Building'
+                            ? `Building #${String(s.assignedBuilding || 1).padStart(2, '0')}`
+                            : s.assignment}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStaffEditId(s.id);
+                            setStName(s.name);
+                            setStPhone(s.phone);
+                            setStRole(s.role);
+                            setStAssignment(s.assignment);
+                            setStBuilding(s.assignedBuilding || 1);
+                            setStPin(s.pin);
+                          }}
+                          className="rounded-lg bg-[#F4EFE6] px-2.5 py-1 text-xs font-bold text-[#240436]"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => dispatchAction({ type: 'TOGGLE_STAFF_ACTIVE', staffId: s.id })}
+                          className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
+                            s.active ? 'bg-emerald-100 text-emerald-900' : 'bg-amber-200 text-amber-950'
+                          }`}
+                        >
+                          {s.active ? 'Active' : 'Inactive'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => dispatchAction({ type: 'DELETE_STAFF', staffId: s.id })}
+                          aria-label={`Delete ${s.name}`}
+                          className="rounded-lg bg-rose-50 p-1.5 text-rose-600 hover:bg-rose-100"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
           )}

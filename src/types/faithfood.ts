@@ -91,11 +91,20 @@ export interface BuildingInfo {
   lngOffset: number; // normalized 0-100 map Y coordinate
 }
 
+export type StaffRole =
+  | 'Building Supervisor'
+  | 'Central Kitchen Head'
+  | 'Delivery Rider'
+  | 'Sub-Admin';
+
 export interface StaffMember {
   id: string;
   name: string;
-  role: 'Supervisor' | 'Kitchen Van' | 'Rider';
+  role: StaffRole;
   phone: string;
+  pin: string;
+  active: boolean;
+  assignment: 'Building' | 'Central Kitchen' | 'Floating Rider';
   status: 'Available' | 'Delivering Shortage' | 'At Building';
   assignedBuilding?: number;
   mapX: number; // 0-100
@@ -108,13 +117,22 @@ export interface StaffMember {
 export type AlertStatus = 'Unclaimed' | 'Claimed' | 'In Transit' | 'Delivered';
 export type AlertUrgency = 'Critical' | 'High';
 
+export interface ShortageItemEntry {
+  name: string;
+  qty: number;
+  unit: string;
+}
+
 export interface EmergencyAlert {
   id: string;
   buildingNo: number;
+  dayOfWeek?: DayOfWeek;
   mealType: MealType;
   itemName: string;
   shortageQty: number;
   unit: string;
+  platesCount?: number;
+  items?: ShortageItemEntry[];
   remainingQty: number;
   urgency: AlertUrgency;
   status: AlertStatus;

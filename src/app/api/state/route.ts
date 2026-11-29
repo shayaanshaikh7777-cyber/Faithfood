@@ -11,6 +11,7 @@ import {
   MealType,
   ReviewGrade,
   ReviewLanguage,
+  StaffMember,
   WeeklyMenu,
 } from '@/types/faithfood';
 
@@ -71,6 +72,9 @@ type ActionPayload =
       paymentStatus?: '50% Advance' | 'Paid';
       tiffinStatus?: 'Issued' | 'Pending';
     }
+  | { type: 'UPSERT_STAFF'; member: StaffMember }
+  | { type: 'TOGGLE_STAFF_ACTIVE'; staffId: string }
+  | { type: 'DELETE_STAFF'; staffId: string }
   | { type: 'RESET_DEMO' };
 
 function applyAction(state: FaithFoodState, action: ActionPayload): { state: FaithFoodState; error?: string } {
@@ -281,6 +285,29 @@ function applyAction(state: FaithFoodState, action: ActionPayload): { state: Fai
           : c
       );
       return { state: { ...state, coverPackages } };
+    }
+
+    case 'UPSERT_STAFF': {
+      const idx = state.staff.findIndex((s) => s.id === action.member.id);
+      const staff = [...state.staff];
+      if (idx >= 0) {
+        staff[idx] = action.member;
+      } else {
+        staff.unshift(action.member);
+      }
+      return { state: { ...state, staff } };
+    }
+
+    case 'TOGGLE_STAFF_ACTIVE': {
+      const staff = state.staff.map((s) =>
+        s.id === action.staffId ? { ...s, active: !s.active } : s
+      );
+      return { state: { ...state, staff } };
+    }
+
+    case 'DELETE_STAFF': {
+      const staff = state.staff.filter((s) => s.id !== action.staffId);
+      return { state: { ...state, staff } };
     }
 
     case 'RESET_DEMO':

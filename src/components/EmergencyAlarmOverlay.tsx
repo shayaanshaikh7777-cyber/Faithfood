@@ -36,6 +36,10 @@ export function EmergencyAlarmOverlay() {
       }
       if (!sirenMuted) {
         emergencySiren.start();
+        emergencySiren.notifyEmergency(
+          `URGENT: Building #${topAlert.buildingNo} Shortage`,
+          `${topAlert.itemName} (${topAlert.mealType}) — ${topAlert.remainingQty} ${topAlert.unit}`
+        );
       } else {
         emergencySiren.stop();
       }
