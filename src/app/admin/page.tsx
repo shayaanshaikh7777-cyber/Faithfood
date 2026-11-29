@@ -1117,6 +1117,84 @@ export default function MasterAdminPage() {
                     </div>
                   ))}
                 </div>
+
+                {/* Bank Details Editor */}
+                <div className="glass-card space-y-3 rounded-3xl p-6">
+                  <h3 className="font-serif-display text-base font-extrabold text-[#240436]">
+                    Official Bank Details Editor
+                  </h3>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-[#3B0A54]">Bank Name</label>
+                      <input
+                        type="text"
+                        value={cmsDraft.bankDetails.bankName}
+                        onChange={(e) =>
+                          setCmsDraft({
+                            ...cmsDraft,
+                            bankDetails: { ...cmsDraft.bankDetails, bankName: e.target.value },
+                          })
+                        }
+                        className="w-full rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-sm font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-[#3B0A54]">Account Name</label>
+                      <input
+                        type="text"
+                        value={cmsDraft.bankDetails.accountName}
+                        onChange={(e) =>
+                          setCmsDraft({
+                            ...cmsDraft,
+                            bankDetails: { ...cmsDraft.bankDetails, accountName: e.target.value },
+                          })
+                        }
+                        className="w-full rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-sm font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-[#3B0A54]">Account Number</label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={cmsDraft.bankDetails.accountNumber}
+                        onChange={(e) =>
+                          setCmsDraft({
+                            ...cmsDraft,
+                            bankDetails: { ...cmsDraft.bankDetails, accountNumber: e.target.value },
+                          })
+                        }
+                        className="w-full rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-sm font-bold tracking-widest"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-[#3B0A54]">IFSC Code</label>
+                      <input
+                        type="text"
+                        value={cmsDraft.bankDetails.ifscOrIban}
+                        onChange={(e) =>
+                          setCmsDraft({
+                            ...cmsDraft,
+                            bankDetails: {
+                              ...cmsDraft.bankDetails,
+                              ifscOrIban: e.target.value.toUpperCase(),
+                            },
+                          })
+                        }
+                        className="w-full rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-sm font-bold tracking-widest uppercase"
+                      />
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isCmsSaving}
+                    onClick={handlePublishAllCms}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#240436] px-4 py-2 text-xs font-extrabold text-[#FBBF24] disabled:opacity-60"
+                  >
+                    {isCmsSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                    Save Bank Details
+                  </button>
+                </div>
               </div>
             </div>
           )}
