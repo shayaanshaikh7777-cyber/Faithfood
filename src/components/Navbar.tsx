@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { motion, useMotionValueEvent, useScroll, useSpring } from 'framer-motion';
 import {
   AlertTriangle,
   Menu,
@@ -22,6 +23,14 @@ export function Navbar() {
   const { cms, alerts } = state;
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
+
+  const { scrollY, scrollYProgress } = useScroll();
+  const scaleX = useSpring(scrollYProgress, { stiffness: 180, damping: 28, restDelta: 0.001 });
+
+  useMotionValueEvent(scrollY, 'change', (latest) => {
+    setScrolled(latest > 24);
+  });
 
   const unclaimedCount = alerts.filter((a) => a.status === 'Unclaimed').length;
 
@@ -40,7 +49,14 @@ export function Navbar() {
   ];
 
   return (
-    <header className="sticky top-0 z-40 w-full border-b border-purple-900/10 bg-[#FAFAFC]/85 backdrop-blur-xl">
+    <header className="sticky top-0 z-40 w-full border-b border-purple-900/10 bg-white/80 backdrop-blur-xl transition-shadow duration-300">
+      {/* Saffron Gold Scroll Progress Bar */}
+      <motion.div
+        style={{ scaleX, transformOrigin: '0% 50%' }}
+        className="fixed left-0 right-0 top-0 z-50 h-[3px] bg-gradient-to-r from-[#F59E0B] via-amber-300 to-[#F59E0B]"
+        aria-hidden="true"
+      />
+
       {/* Announcement Ticker */}
       <div
         className="w-full overflow-hidden py-1.5 text-xs font-semibold text-white"
@@ -90,14 +106,18 @@ export function Navbar() {
         </div>
       )}
 
-      <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
+      <motion.div
+        animate={{ paddingTop: scrolled ? 8 : 12, paddingBottom: scrolled ? 8 : 12 }}
+        transition={{ type: 'spring', stiffness: 260, damping: 28 }}
+        className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 sm:px-6"
+      >
         {/* Dynamic Logo from CMS */}
-        <Link href="/" className="flex items-center gap-3 group">
+        <Link href="/" className="group flex items-center gap-3">
           <div
-            className={`flex shrink-0 items-center justify-center overflow-hidden shadow-md transition-transform group-hover:scale-105 ${shapeClass}`}
+            className={`flex shrink-0 items-center justify-center overflow-hidden shadow-md transition-transform duration-300 group-hover:scale-105 ${shapeClass}`}
             style={{
-              width: `${cms.logoSize}px`,
-              height: `${cms.logoSize}px`,
+              width: `${scrolled ? Math.max(36, cms.logoSize - 4) : cms.logoSize}px`,
+              height: `${scrolled ? Math.max(36, cms.logoSize - 4) : cms.logoSize}px`,
               background: cms.logoUrl
                 ? '#ffffff'
                 : `linear-gradient(135deg, ${cms.primaryColor}, #5B1482)`,
@@ -150,11 +170,12 @@ export function Navbar() {
         <div className="hidden items-center gap-2.5 md:flex">
           <Link
             href="/review?sup=SUP01"
-            className="inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold text-purple-950 shadow-sm transition-all hover:scale-[1.02]"
+            className="relative inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-extrabold text-purple-950 shadow-md ring-2 ring-amber-300/60 transition-all hover:scale-[1.03] hover:shadow-amber-400/40"
             style={{ backgroundColor: cms.accentColor }}
           >
+            <span className="h-2 w-2 animate-ping rounded-full bg-purple-950/60" />
             <QrCode className="h-4 w-4" />
-            Give Hajji Review
+            Scan / Give Hajji Review
           </Link>
 
           <Link
@@ -171,7 +192,7 @@ export function Navbar() {
             ) : (
               <ShieldCheck className="h-4 w-4 text-amber-300" />
             )}
-            Staff &amp; Ops Portal
+            Operations
             {unclaimedCount > 0 && (
               <span className="ml-1 rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-extrabold text-white">
                 {unclaimedCount}
@@ -200,7 +221,7 @@ export function Navbar() {
         >
           {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
         </button>
-      </div>
+      </motion.div>
 
       {/* Mobile Drawer */}
       {mobileOpen && (

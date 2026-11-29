@@ -85,25 +85,13 @@ export const INITIAL_CMS: CmsConfig = {
       id: 'dir-1',
       name: 'Dr. Mudasseer Rafik Sayyed',
       role: 'Director',
-      badge: 'Leadership',
+      badge: 'Director',
     },
     {
       id: 'dir-2',
       name: 'Mr. Zahir Ali Pathan',
       role: 'Director',
-      badge: 'Leadership',
-    },
-    {
-      id: 'team-3',
-      name: 'Haji Aslam Shaikh',
-      role: 'Senior Operations Coordinator (Makkah)',
-      badge: 'Operations',
-    },
-    {
-      id: 'team-4',
-      name: 'Qari Ubaidullah Makhdumi',
-      role: 'Pilgrim Welfare & Quality Advisor',
-      badge: 'Advisory',
+      badge: 'Director',
     },
   ],
   partners: [
