@@ -3,7 +3,24 @@ class SirenGenerator {
   private osc: OscillatorNode | null = null;
   private gain: GainNode | null = null;
   private intervalId: ReturnType<typeof setInterval> | null = null;
+  private vibrateIntervalId: ReturnType<typeof setInterval> | null = null;
   private isPlaying = false;
+
+  public unlock() {
+    if (typeof window === 'undefined') return;
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!this.ctx) this.ctx = new AudioCtx();
+      if (this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+    } catch {
+      // ignore
+    }
+  }
 
   public start() {
     if (typeof window === 'undefined' || this.isPlaying) return;
@@ -24,7 +41,7 @@ class SirenGenerator {
       const gain = this.ctx.createGain();
       osc.type = 'sawtooth';
       osc.frequency.setValueAtTime(780, this.ctx.currentTime);
-      gain.gain.setValueAtTime(0.18, this.ctx.currentTime);
+      gain.gain.setValueAtTime(0.2, this.ctx.currentTime);
 
       osc.connect(gain);
       gain.connect(this.ctx.destination);
@@ -34,9 +51,16 @@ class SirenGenerator {
       this.intervalId = setInterval(() => {
         if (!this.ctx || !this.osc) return;
         const now = this.ctx.currentTime;
-        this.osc.frequency.exponentialRampToValueAtTime(high ? 1120 : 640, now + 0.25);
+        this.osc.frequency.exponentialRampToValueAtTime(high ? 1140 : 640, now + 0.25);
         high = !high;
       }, 320);
+
+      if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+        navigator.vibrate([400, 150, 400]);
+        this.vibrateIntervalId = setInterval(() => {
+          navigator.vibrate([400, 150, 400]);
+        }, 1200);
+      }
 
       this.osc = osc;
       this.gain = gain;
@@ -50,6 +74,17 @@ class SirenGenerator {
     if (this.intervalId) {
       clearInterval(this.intervalId);
       this.intervalId = null;
+    }
+    if (this.vibrateIntervalId) {
+      clearInterval(this.vibrateIntervalId);
+      this.vibrateIntervalId = null;
+    }
+    if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+      try {
+        navigator.vibrate(0);
+      } catch {
+        // ignore
+      }
     }
     if (this.osc) {
       try {

@@ -103,15 +103,30 @@ export function Navbar() {
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
           {/* Brand Logo */}
           <Link href="/" className="group flex items-center gap-3">
-            <div className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#3B0A54] to-[#240436] shadow-md ring-2 ring-[#FBBF24]/50 transition-transform group-hover:scale-105">
-              <Moon className="absolute right-1.5 top-1.5 h-3 w-3 text-[#FBBF24]" />
-              <span className="font-serif-display text-lg font-extrabold tracking-tight text-[#FBBF24]">
-                FF
-              </span>
+            <div
+              className={`relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden bg-gradient-to-br from-[#3B0A54] to-[#240436] shadow-md ring-2 ring-[#FBBF24]/50 transition-transform group-hover:scale-105 ${
+                cms.logoShape === 'circle'
+                  ? 'rounded-full'
+                  : cms.logoShape === 'square'
+                  ? 'rounded-md'
+                  : 'rounded-xl'
+              }`}
+            >
+              {cms.logoUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={cms.logoUrl} alt={cms.brandName} className="h-full w-full object-contain bg-white" />
+              ) : (
+                <>
+                  <Moon className="absolute right-1.5 top-1.5 h-3 w-3 text-[#FBBF24]" />
+                  <span className="font-serif-display text-lg font-extrabold tracking-tight text-[#FBBF24]">
+                    {cms.logoText || 'FF'}
+                  </span>
+                </>
+              )}
             </div>
             <div>
               <p className="font-serif-display text-lg font-extrabold leading-none text-[#240436]">
-                Faith Food
+                {cms.brandName}
               </p>
               <p className="mt-0.5 text-[10px] font-extrabold tracking-[0.22em] text-[#D97706]">
                 INDUSTRIES

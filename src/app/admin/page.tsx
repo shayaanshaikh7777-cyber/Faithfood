@@ -4,8 +4,9 @@ import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   BatteryCharging,
-  Building2,
   Calculator,
   CheckCircle2,
   ClipboardCopy,
@@ -19,6 +20,7 @@ import {
   LogOut,
   MapPin,
   MessageCircle,
+  Moon,
   Navigation,
   Package,
   PackageCheck,
@@ -34,7 +36,7 @@ import {
   Settings,
   ShieldCheck,
   Trash2,
-  Truck,
+  Upload,
   Users,
   Volume2,
   VolumeX,
@@ -42,7 +44,6 @@ import {
 import { useFaithFood } from '@/context/FaithFoodContext';
 import {
   DAYS_OF_WEEK,
-  getCurrentDayName,
   getCurrentMealType,
   MEAL_TYPES,
   QUICK_SHORTAGE_ITEMS,
@@ -83,7 +84,7 @@ function EscalationTimer({ triggeredAt, status }: { triggeredAt: string; status:
 
   if (remainingSec <= 0) {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-red-700 px-2 py-0.5 text-[10px] font-extrabold text-white animate-pulse">
+      <span className="inline-flex items-center gap-1 rounded-full bg-red-700 px-2.5 py-0.5 text-[10px] font-extrabold text-white animate-pulse">
         <Clock className="h-3 w-3" />
         ESCALATED (+{Math.abs(remainingSec)}s)
       </span>
@@ -93,7 +94,7 @@ function EscalationTimer({ triggeredAt, status }: { triggeredAt: string; status:
   const mm = String(Math.floor(remainingSec / 60)).padStart(2, '0');
   const ss = String(remainingSec % 60).padStart(2, '0');
   return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-950">
+    <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-950">
       <Clock className="h-3 w-3" />
       Escalates in {mm}:{ss}
     </span>
@@ -120,6 +121,7 @@ export default function MasterAdminPage() {
 
   // Tab 2: Emergency State
   const [sirenTesting, setSirenTesting] = useState(false);
+  const [audioUnlocked, setAudioUnlocked] = useState(false);
   const [alertBuilding, setAlertBuilding] = useState(1);
   const [alertItem, setAlertItem] = useState('Rumali Roti');
   const [alertQty, setAlertQty] = useState(100);
@@ -163,6 +165,8 @@ export default function MasterAdminPage() {
       setAuthenticated(true);
       setPinError(null);
       sessionStorage.setItem(SESSION_KEY, 'true');
+      emergencySiren.unlock();
+      setAudioUnlocked(true);
     } else {
       setPinError('Invalid Admin PIN. Default demo PIN is 7860.');
     }
@@ -172,6 +176,47 @@ export default function MasterAdminPage() {
     sessionStorage.removeItem(SESSION_KEY);
     setAuthenticated(false);
     setPinInput('');
+  };
+
+  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setCmsDraft((prev) => ({ ...prev, logoUrl: reader.result as string }));
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const saveMenu = async (next: WeeklyMenu, msg?: string) => {
+    setMenuDraft(next);
+    await dispatchAction({ type: 'UPDATE_MENU', menu: next });
+    if (msg) showToast(msg);
+  };
+
+  const moveDish = async (index: number, dir: -1 | 1) => {
+    const list = [...menuDraft[editDay][editMeal]];
+    const target = index + dir;
+    if (target < 0 || target >= list.length) return;
+    [list[index], list[target]] = [list[target], list[index]];
+    const next: WeeklyMenu = {
+      ...menuDraft,
+      [editDay]: { ...menuDraft[editDay], [editMeal]: list },
+    };
+    await saveMenu(next, 'Reordered menu items!');
+  };
+
+  const updateDishName = async (dishId: string, name: string) => {
+    const list = menuDraft[editDay][editMeal].map((d) =>
+      d.id === dishId ? { ...d, name } : d
+    );
+    const next: WeeklyMenu = {
+      ...menuDraft,
+      [editDay]: { ...menuDraft[editDay], [editMeal]: list },
+    };
+    setMenuDraft(next);
   };
 
   const indentMetrics = useMemo(() => {
@@ -200,7 +245,8 @@ export default function MasterAdminPage() {
     );
   }, [state.coverPackages, coverSearch]);
 
-  // PIN Login Gate
+  const unclaimedAlerts = state.alerts.filter((a) => a.status === 'Unclaimed');
+
   if (!authenticated) {
     return (
       <div className="islamic-pattern flex min-h-[82vh] items-center justify-center px-4 py-12">
@@ -275,6 +321,26 @@ export default function MasterAdminPage() {
 
   return (
     <div className="min-h-screen bg-[#FAF8F5]">
+      {/* Global Flashing Red/Gold Banner when Unclaimed Alerts exist */}
+      {unclaimedAlerts.length > 0 && (
+        <div className="emergency-pulse flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-red-700 via-red-600 to-[#F39C12] px-4 py-3 text-white shadow-lg sm:px-6">
+          <div className="flex items-center gap-2.5">
+            <AlertTriangle className="h-6 w-6 animate-bounce text-[#FBBF24]" />
+            <span className="font-heading text-xs font-extrabold uppercase tracking-wide sm:text-sm">
+              PRIORITY ALERT: {unclaimedAlerts.length} UNCLAIMED BUILDING SHORTAGE(S) — BLDG #
+              {unclaimedAlerts.map((a) => a.buildingNo).join(', #')}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab('emergency')}
+            className="rounded-xl bg-[#160222] px-3.5 py-1.5 text-xs font-extrabold text-[#FBBF24]"
+          >
+            Open Emergency Board →
+          </button>
+        </div>
+      )}
+
       {/* Admin Top Header */}
       <div className="bg-[#240436] px-4 py-4 text-white shadow-lg sm:px-6">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3">
@@ -284,12 +350,37 @@ export default function MasterAdminPage() {
               MASTER ADMIN COMMAND CENTER
             </span>
             <h1 className="mt-1 font-serif-display text-xl font-extrabold text-white sm:text-2xl">
-              Faith Food Industries — Azizia 30-Building Control
+              {cmsDraft.brandName} — Azizia 30-Building Control
             </h1>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                emergencySiren.unlock();
+                setAudioUnlocked(true);
+                if (sirenTesting) {
+                  emergencySiren.stop();
+                  setSirenTesting(false);
+                } else {
+                  emergencySiren.start();
+                  setSirenTesting(true);
+                }
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-extrabold ${
+                sirenTesting
+                  ? 'bg-red-600 text-white animate-pulse'
+                  : audioUnlocked
+                  ? 'bg-emerald-600/80 text-white'
+                  : 'bg-[#FBBF24] text-[#160222]'
+              }`}
+            >
+              {sirenTesting ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+              {sirenTesting ? 'Stop Siren' : audioUnlocked ? 'Audio Armed / Test' : 'Enable Audio / Test Siren'}
+            </button>
+
             <span className="rounded-xl bg-white/10 px-3 py-1.5 text-xs font-bold">
-              {isOnline ? '🟢 Online Sync' : `🟡 Offline (${pendingOfflineCount})`}
+              {isOnline ? '🟢 Online' : `🟡 Offline (${pendingOfflineCount})`}
             </span>
             <Link
               href="/staff"
@@ -353,11 +444,17 @@ export default function MasterAdminPage() {
           {/* TAB 1: WEBSITE & MENU CMS */}
           {activeTab === 'cms' && (
             <div className="space-y-6">
-              <div className="glass-card space-y-4 rounded-3xl p-6">
+              {/* Brand & Logo Manager */}
+              <div className="glass-card space-y-5 rounded-3xl p-6">
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <h2 className="font-serif-display text-xl font-extrabold text-[#240436]">
-                    Public Website Content &amp; Branding CMS
-                  </h2>
+                  <div>
+                    <h2 className="font-serif-display text-xl font-extrabold text-[#240436]">
+                      Brand, Logo &amp; Hero Manager
+                    </h2>
+                    <p className="text-xs text-[#531274]">
+                      Changes immediately update the live public website (/).
+                    </p>
+                  </div>
                   <div className="flex gap-2">
                     <button
                       type="button"
@@ -374,19 +471,107 @@ export default function MasterAdminPage() {
                       type="button"
                       onClick={async () => {
                         await dispatchAction({ type: 'UPDATE_CMS', cms: cmsDraft });
-                        showToast('Website CMS changes published live!');
+                        showToast('Published CMS updates to Public Website (/)!');
                       }}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#240436] px-4 py-2 text-xs font-extrabold text-[#FBBF24]"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#240436] px-4 py-2 text-xs font-extrabold text-[#FBBF24] shadow"
                     >
                       <Save className="h-4 w-4" />
-                      Publish CMS
+                      Publish to Website
                     </button>
+                  </div>
+                </div>
+
+                {/* Live Emblem Preview + Logo Upload */}
+                <div className="grid gap-4 rounded-2xl border border-[#E8DEC8] bg-[#F4EFE6]/60 p-4 sm:grid-cols-2">
+                  <div className="flex items-center gap-4">
+                    <div
+                      className={`relative flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden bg-gradient-to-br from-[#3B0A54] to-[#240436] shadow-md ring-2 ring-[#FBBF24] ${
+                        cmsDraft.logoShape === 'circle'
+                          ? 'rounded-full'
+                          : cmsDraft.logoShape === 'square'
+                          ? 'rounded-md'
+                          : 'rounded-xl'
+                      }`}
+                    >
+                      {cmsDraft.logoUrl ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={cmsDraft.logoUrl}
+                          alt="Logo Preview"
+                          className="h-full w-full bg-white object-contain"
+                        />
+                      ) : (
+                        <>
+                          <Moon className="absolute right-1.5 top-1.5 h-3.5 w-3.5 text-[#FBBF24]" />
+                          <span className="font-serif-display text-xl font-extrabold text-[#FBBF24]">
+                            {cmsDraft.logoText || 'FF'}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                    <div>
+                      <p className="font-serif-display text-base font-extrabold text-[#240436]">
+                        {cmsDraft.brandName}
+                      </p>
+                      <p className="text-[11px] font-bold text-[#D97706]">Live Header Preview</p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[#240436] px-3.5 py-2 text-xs font-bold text-[#FBBF24]">
+                      <Upload className="h-3.5 w-3.5" />
+                      Upload Logo (Base64)
+                      <input type="file" accept="image/*" onChange={handleLogoUpload} className="hidden" />
+                    </label>
+                    <select
+                      aria-label="Logo Emblem Style"
+                      value={cmsDraft.logoShape}
+                      onChange={(e) =>
+                        setCmsDraft({
+                          ...cmsDraft,
+                          logoShape: e.target.value as CmsConfig['logoShape'],
+                        })
+                      }
+                      className="rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-bold"
+                    >
+                      <option value="rounded">Rounded Emblem</option>
+                      <option value="circle">Circle Emblem</option>
+                      <option value="square">Square Emblem</option>
+                    </select>
+                    {cmsDraft.logoUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setCmsDraft({ ...cmsDraft, logoUrl: '' })}
+                        className="text-xs font-bold text-rose-600 hover:underline"
+                      >
+                        Reset Emblem
+                      </button>
+                    )}
                   </div>
                 </div>
 
                 <div className="grid gap-4 sm:grid-cols-2">
                   <div>
-                    <label className="mb-1 block text-xs font-bold text-[#3B0A54]">Hero Main Headline</label>
+                    <label className="mb-1 block text-xs font-bold text-[#3B0A54]">Company Name</label>
+                    <input
+                      type="text"
+                      value={cmsDraft.brandName}
+                      onChange={(e) => setCmsDraft({ ...cmsDraft, brandName: e.target.value })}
+                      className="w-full rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-sm font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-[#3B0A54]">Logo URL (Optional)</label>
+                    <input
+                      type="url"
+                      placeholder="https://..."
+                      value={cmsDraft.logoUrl}
+                      onChange={(e) => setCmsDraft({ ...cmsDraft, logoUrl: e.target.value })}
+                      className="w-full rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-[#3B0A54]">Hero Headline</label>
                     <input
                       type="text"
                       value={cmsDraft.heroHeadline}
@@ -395,7 +580,7 @@ export default function MasterAdminPage() {
                     />
                   </div>
                   <div>
-                    <label className="mb-1 block text-xs font-bold text-[#3B0A54]">Top Notice Ticker</label>
+                    <label className="mb-1 block text-xs font-bold text-[#3B0A54]">Top Hajj Notice Banner</label>
                     <input
                       type="text"
                       value={cmsDraft.announcementTicker}
@@ -403,8 +588,8 @@ export default function MasterAdminPage() {
                       className="w-full rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-sm"
                     />
                   </div>
-                  <div className="sm:col-span-2">
-                    <label className="mb-1 block text-xs font-bold text-[#3B0A54]">Hero Royal Sub-Tagline</label>
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-[#3B0A54]">Hero Sub-Tagline</label>
                     <input
                       type="text"
                       value={cmsDraft.secondaryTagline}
@@ -412,14 +597,33 @@ export default function MasterAdminPage() {
                       className="w-full rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-sm"
                     />
                   </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-[#3B0A54]">
+                      India &amp; KSA Helplines (separated by /)
+                    </label>
+                    <input
+                      type="text"
+                      value={cmsDraft.phones.join(' / ')}
+                      onChange={(e) =>
+                        setCmsDraft({
+                          ...cmsDraft,
+                          phones: e.target.value
+                            .split('/')
+                            .map((s) => s.trim())
+                            .filter(Boolean),
+                        })
+                      }
+                      className="w-full rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-sm"
+                    />
+                  </div>
                 </div>
               </div>
 
-              {/* 7-Day Menu Editor */}
+              {/* 7-Day Menu Editor (Add, Edit, Reorder, Delete) */}
               <div className="glass-card space-y-4 rounded-3xl p-6">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="font-serif-display text-lg font-extrabold text-[#240436]">
-                    7-Day Menu Editor
+                    7-Day Menu Editor (Add, Edit, Reorder &amp; Remove)
                   </h3>
                   <div className="flex gap-2">
                     <select
@@ -461,10 +665,8 @@ export default function MasterAdminPage() {
                         [editMeal]: [...menuDraft[editDay][editMeal], dish],
                       },
                     };
-                    setMenuDraft(next);
                     setNewDishName('');
-                    await dispatchAction({ type: 'UPDATE_MENU', menu: next });
-                    showToast(`Added ${dish.name} to ${editDay} ${editMeal}`);
+                    await saveMenu(next, `Added ${dish.name} to ${editDay} ${editMeal}`);
                   }}
                   className="flex gap-2"
                 >
@@ -485,30 +687,171 @@ export default function MasterAdminPage() {
                   </button>
                 </form>
 
-                <div className="grid gap-2 sm:grid-cols-2">
-                  {menuDraft[editDay][editMeal].map((dish) => (
+                <div className="space-y-2">
+                  {menuDraft[editDay][editMeal].map((dish, idx) => (
                     <div
                       key={dish.id}
-                      className="flex items-center justify-between rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-bold"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E8DEC8] bg-white px-3 py-2"
                     >
-                      <span>{dish.name}</span>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const next: WeeklyMenu = {
-                            ...menuDraft,
-                            [editDay]: {
-                              ...menuDraft[editDay],
-                              [editMeal]: menuDraft[editDay][editMeal].filter((d) => d.id !== dish.id),
-                            },
-                          };
-                          setMenuDraft(next);
-                          await dispatchAction({ type: 'UPDATE_MENU', menu: next });
+                      <input
+                        type="text"
+                        aria-label={`Edit ${dish.name}`}
+                        value={dish.name}
+                        onChange={(e) => updateDishName(dish.id, e.target.value)}
+                        onBlur={() => saveMenu(menuDraft)}
+                        className="flex-1 bg-transparent text-xs font-bold text-[#240436] focus:outline-none"
+                      />
+                      <div className="flex items-center gap-1">
+                        {idx < 2 && (
+                          <span className="rounded-full bg-[#FBBF24] px-2 py-0.5 text-[9px] font-extrabold text-[#160222]">
+                            SPECIAL
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => moveDish(idx, -1)}
+                          aria-label="Move up"
+                          className="rounded p-1 text-slate-600 hover:bg-[#F4EFE6]"
+                        >
+                          <ArrowUp className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => moveDish(idx, 1)}
+                          aria-label="Move down"
+                          className="rounded p-1 text-slate-600 hover:bg-[#F4EFE6]"
+                        >
+                          <ArrowDown className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const next: WeeklyMenu = {
+                              ...menuDraft,
+                              [editDay]: {
+                                ...menuDraft[editDay],
+                                [editMeal]: menuDraft[editDay][editMeal].filter((d) => d.id !== dish.id),
+                              },
+                            };
+                            await saveMenu(next, 'Dish removed.');
+                          }}
+                          aria-label={`Delete ${dish.name}`}
+                          className="rounded p-1 text-rose-600 hover:bg-rose-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Partners, Packages & Offices Editor */}
+              <div className="glass-card space-y-4 rounded-3xl p-6">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-serif-display text-lg font-extrabold text-[#240436]">
+                    Saudi Partners, Package Pricing &amp; Offices Editor
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await dispatchAction({ type: 'UPDATE_CMS', cms: cmsDraft });
+                      showToast('Partners, Pricing & Offices published!');
+                    }}
+                    className="inline-flex items-center gap-1 rounded-xl bg-[#240436] px-4 py-2 text-xs font-extrabold text-[#FBBF24]"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    Save All
+                  </button>
+                </div>
+
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-[#3B0A54]">
+                      India Advance Package Price
+                    </label>
+                    <input
+                      type="text"
+                      value={cmsDraft.indiaPackagePrice}
+                      onChange={(e) => setCmsDraft({ ...cmsDraft, indiaPackagePrice: e.target.value })}
+                      className="w-full rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-sm font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-[#3B0A54]">
+                      Saudi On-Arrival Package Price
+                    </label>
+                    <input
+                      type="text"
+                      value={cmsDraft.saudiPackagePrice}
+                      onChange={(e) => setCmsDraft({ ...cmsDraft, saudiPackagePrice: e.target.value })}
+                      className="w-full rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-sm font-bold"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid gap-4 sm:grid-cols-2">
+                  {cmsDraft.partners.map((p, idx) => (
+                    <div key={p.id} className="space-y-2 rounded-2xl border border-[#E8DEC8] bg-white p-4">
+                      <p className="text-[11px] font-extrabold text-[#D97706]">Saudi Partner #{idx + 1}</p>
+                      <input
+                        type="text"
+                        value={p.name}
+                        onChange={(e) => {
+                          const next = [...cmsDraft.partners];
+                          next[idx] = { ...p, name: e.target.value };
+                          setCmsDraft({ ...cmsDraft, partners: next });
                         }}
-                        className="text-rose-600 hover:text-rose-800"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
+                        className="w-full rounded-lg border border-[#E8DEC8] px-2.5 py-1.5 text-xs font-bold"
+                      />
+                      <input
+                        type="text"
+                        value={p.role}
+                        onChange={(e) => {
+                          const next = [...cmsDraft.partners];
+                          next[idx] = { ...p, role: e.target.value };
+                          setCmsDraft({ ...cmsDraft, partners: next });
+                        }}
+                        className="w-full rounded-lg border border-[#E8DEC8] px-2.5 py-1.5 text-xs"
+                      />
+                      <input
+                        type="text"
+                        value={p.city}
+                        onChange={(e) => {
+                          const next = [...cmsDraft.partners];
+                          next[idx] = { ...p, city: e.target.value };
+                          setCmsDraft({ ...cmsDraft, partners: next });
+                        }}
+                        className="w-full rounded-lg border border-[#E8DEC8] px-2.5 py-1.5 text-xs"
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                <div className="grid gap-4 sm:grid-cols-2">
+                  {cmsDraft.offices.map((o, idx) => (
+                    <div key={o.id} className="space-y-2 rounded-2xl border border-[#E8DEC8] bg-white p-4">
+                      <p className="text-[11px] font-extrabold text-[#3B0A54]">{o.label}</p>
+                      <textarea
+                        rows={2}
+                        value={o.address}
+                        onChange={(e) => {
+                          const next = [...cmsDraft.offices];
+                          next[idx] = { ...o, address: e.target.value };
+                          setCmsDraft({ ...cmsDraft, offices: next });
+                        }}
+                        className="w-full rounded-lg border border-[#E8DEC8] px-2.5 py-1.5 text-xs"
+                      />
+                      <input
+                        type="text"
+                        value={o.phone}
+                        onChange={(e) => {
+                          const next = [...cmsDraft.offices];
+                          next[idx] = { ...o, phone: e.target.value };
+                          setCmsDraft({ ...cmsDraft, offices: next });
+                        }}
+                        className="w-full rounded-lg border border-[#E8DEC8] px-2.5 py-1.5 text-xs font-bold"
+                      />
                     </div>
                   ))}
                 </div>
@@ -522,15 +865,17 @@ export default function MasterAdminPage() {
               <div className="glass-card flex flex-wrap items-center justify-between gap-3 rounded-3xl p-5">
                 <div>
                   <h2 className="font-serif-display text-xl font-extrabold text-[#240436]">
-                    30-Building Emergency Shortage &amp; Siren Control
+                    30-Building Emergency Command Board
                   </h2>
                   <p className="text-xs text-[#531274]">
-                    2-minute auto-escalation timer • Admin override reassignment • Web Audio siren
+                    2-minute auto-escalation timer • Silent-mode Web Audio siren + vibration • Admin override
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => {
+                    emergencySiren.unlock();
+                    setAudioUnlocked(true);
                     if (sirenTesting) {
                       emergencySiren.stop();
                       setSirenTesting(false);
@@ -544,7 +889,7 @@ export default function MasterAdminPage() {
                   }`}
                 >
                   {sirenTesting ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-                  {sirenTesting ? 'Stop Test Siren' : 'Test Priority Siren'}
+                  {sirenTesting ? 'Stop Test Siren' : 'Enable Audio / Test Siren'}
                 </button>
               </div>
 
@@ -568,7 +913,7 @@ export default function MasterAdminPage() {
                       triggeredAt: new Date().toISOString(),
                     },
                   });
-                  showToast(`Emergency Alarm sent for Building #${alertBuilding}`);
+                  showToast(`Emergency Alarm broadcasted for Building #${alertBuilding}`);
                 }}
                 className="glass-card grid gap-3 rounded-3xl border-2 border-red-200 p-5 sm:grid-cols-6"
               >
@@ -580,7 +925,7 @@ export default function MasterAdminPage() {
                 >
                   {state.buildings.map((b) => (
                     <option key={b.buildingNo} value={b.buildingNo}>
-                      Bldg #{b.buildingNo}
+                      Bldg #{String(b.buildingNo).padStart(2, '0')}
                     </option>
                   ))}
                 </select>
@@ -625,25 +970,30 @@ export default function MasterAdminPage() {
                       }}
                       className="rounded-full bg-[#F4EFE6] px-3 py-1 text-[11px] font-bold text-[#240436] hover:bg-[#FBBF24]"
                     >
-                      + {q.name}
+                      + {q.defaultQty} {q.name}
                     </button>
                   ))}
                 </div>
               </form>
 
-              {/* Alerts List */}
+              {/* Alerts List with Admin Override */}
               <div className="space-y-3">
                 {state.alerts.map((alert) => (
                   <div
                     key={alert.id}
                     className={`glass-card rounded-2xl border-l-4 p-4 ${
-                      alert.status === 'Unclaimed' ? 'border-l-red-600' : 'border-l-emerald-600'
+                      alert.status === 'Unclaimed' ? 'border-l-red-600 bg-red-50/40' : 'border-l-emerald-600'
                     }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="rounded-lg bg-[#240436] px-2.5 py-1 text-xs font-extrabold text-[#FBBF24]">
-                          Building #{alert.buildingNo}
+                          Building #{String(alert.buildingNo).padStart(2, '0')}
+                        </span>
+                        <span className="rounded-full bg-[#F4EFE6] px-2.5 py-0.5 text-[10px] font-extrabold text-[#240436]">
+                          {alert.status === 'Claimed' && alert.claimedByBuilding
+                            ? `CLAIMED BY BLDG #${alert.claimedByBuilding}`
+                            : alert.status.toUpperCase()}
                         </span>
                         <span className="text-sm font-extrabold text-[#160222]">
                           {alert.shortageQty} {alert.unit} — {alert.itemName}
@@ -651,9 +1001,17 @@ export default function MasterAdminPage() {
                       </div>
                       <EscalationTimer triggeredAt={alert.triggeredAt} status={alert.status} />
                     </div>
-                    <div className="mt-3 flex flex-wrap items-center gap-2">
+
+                    {(alert.claimedByStaff || alert.assignedStaffName) && (
+                      <p className="mt-1.5 text-xs font-bold text-emerald-800">
+                        {alert.claimedByStaff ? `Supplied by ${alert.claimedByStaff} (ETA ${alert.etaMinutes}m)` : ''}{' '}
+                        {alert.assignedStaffName ? `• Assigned Rider/Van: ${alert.assignedStaffName}` : ''}
+                      </p>
+                    )}
+
+                    <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[#E8DEC8] pt-3">
                       <select
-                        aria-label="Assign Staff or Rider"
+                        aria-label="Admin Override Appoint or Reassign Staff"
                         value={alert.assignedStaffId || ''}
                         onChange={(e) => {
                           const st = state.staff.find((s) => s.id === e.target.value);
@@ -669,7 +1027,7 @@ export default function MasterAdminPage() {
                         }}
                         className="rounded-xl border border-[#E8DEC8] bg-white px-3 py-1.5 text-xs font-bold"
                       >
-                        <option value="">Appoint / Reassign Staff or Rider...</option>
+                        <option value="">Admin Override: Appoint / Reassign Rider...</option>
                         {state.staff.map((s) => (
                           <option key={s.id} value={s.id}>
                             {s.name} ({s.role})
@@ -677,23 +1035,40 @@ export default function MasterAdminPage() {
                         ))}
                       </select>
 
-                      {alert.status !== 'Delivered' && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            emergencySiren.stop();
-                            dispatchAction({
-                              type: 'UPDATE_ALERT_STATUS',
-                              alertId: alert.id,
-                              status: 'Delivered',
-                            });
-                          }}
-                          className="ml-auto inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-extrabold text-white"
-                        >
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          Mark Resolved / Received
-                        </button>
-                      )}
+                      <div className="ml-auto flex gap-1.5">
+                        {alert.status !== 'In Transit' && alert.status !== 'Delivered' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              dispatchAction({
+                                type: 'UPDATE_ALERT_STATUS',
+                                alertId: alert.id,
+                                status: 'In Transit',
+                              })
+                            }
+                            className="rounded-xl bg-[#FBBF24] px-3 py-1.5 text-xs font-extrabold text-[#160222]"
+                          >
+                            Mark In Transit
+                          </button>
+                        )}
+                        {alert.status !== 'Delivered' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              emergencySiren.stop();
+                              dispatchAction({
+                                type: 'UPDATE_ALERT_STATUS',
+                                alertId: alert.id,
+                                status: 'Delivered',
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-extrabold text-white"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            Mark Resolved
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -793,7 +1168,7 @@ export default function MasterAdminPage() {
                         <td className="px-4 py-3">{r.activeHajjis}</td>
                         <td className="px-4 py-3 font-bold">{r.dispatchedQty} {r.unit}</td>
                         <td className="px-4 py-3">+{r.emergencyInQty} / -{r.emergencyOutQty}</td>
-                        <td className="px-4 py-3 text-rose-700 font-bold">{r.leftoverWastageQty} {r.unit}</td>
+                        <td className="px-4 py-3 font-bold text-rose-700">{r.leftoverWastageQty} {r.unit}</td>
                         <td className="px-4 py-3 font-extrabold text-emerald-700">
                           {Math.max(0, r.dispatchedQty + r.emergencyInQty - r.emergencyOutQty - r.leftoverWastageQty)} {r.unit}
                         </td>
@@ -849,8 +1224,7 @@ export default function MasterAdminPage() {
                 </div>
               </div>
 
-              {/* Cover ID & Thermos Tiffin Tracker */}
-              <div className="glass-card rounded-3xl p-5 space-y-4">
+              <div className="glass-card space-y-4 rounded-3xl p-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="font-serif-display text-lg font-extrabold text-[#240436]">
                     Cover ID, Package &amp; Thermos Tiffin Tracker
@@ -991,7 +1365,7 @@ export default function MasterAdminPage() {
                     <div
                       key={s.id}
                       style={{ left: `${s.mapX}%`, top: `${s.mapY}%` }}
-                      className="absolute z-30 -translate-x-1/2 -translate-y-1/2 inline-flex items-center gap-1 rounded-full border-2 border-white bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white shadow"
+                      className="absolute z-30 inline-flex -translate-x-1/2 -translate-y-1/2 items-center gap-1 rounded-full border-2 border-white bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white shadow"
                     >
                       <Radio className="h-2.5 w-2.5" />
                       {s.id}
@@ -1022,8 +1396,7 @@ export default function MasterAdminPage() {
           {/* TAB 6: HAJJI REVIEWS, SUPERVISOR QR GENERATOR & WHATSAPP REPORT */}
           {activeTab === 'reviews' && (
             <div className="space-y-6">
-              {/* Supervisor QR Generator */}
-              <div className="glass-card rounded-3xl p-6 space-y-3">
+              <div className="glass-card space-y-3 rounded-3xl p-6">
                 <h2 className="font-serif-display text-lg font-extrabold text-[#240436]">
                   Supervisor QR Review Link Generator
                 </h2>
@@ -1065,8 +1438,7 @@ export default function MasterAdminPage() {
                 </div>
               </div>
 
-              {/* Daily WhatsApp Summary */}
-              <div className="glass-card rounded-3xl p-6 space-y-3">
+              <div className="glass-card space-y-3 rounded-3xl p-6">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="font-serif-display text-lg font-extrabold text-[#240436]">
                     1-Click Daily WhatsApp Report
@@ -1113,8 +1485,7 @@ export default function MasterAdminPage() {
                 )}
               </div>
 
-              {/* Review Moderation */}
-              <div className="glass-card rounded-3xl p-6 space-y-3">
+              <div className="glass-card space-y-3 rounded-3xl p-6">
                 <h3 className="font-serif-display text-lg font-extrabold text-[#240436]">
                   Moderate Hajji Reviews ({state.reviews.length})
                 </h3>
@@ -1122,7 +1493,7 @@ export default function MasterAdminPage() {
                   <div
                     key={rev.id}
                     className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-3.5 ${
-                      rev.hidden ? 'bg-slate-100 opacity-60' : 'bg-white border-[#E8DEC8]'
+                      rev.hidden ? 'bg-slate-100 opacity-60' : 'border-[#E8DEC8] bg-white'
                     }`}
                   >
                     <div className="max-w-xl text-xs">

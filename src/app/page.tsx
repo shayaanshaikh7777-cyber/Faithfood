@@ -635,7 +635,7 @@ export default function HomePage() {
                 Advance Booking in India
               </p>
               <p className="mt-2 font-serif-display text-4xl font-extrabold text-[#240436]">
-                ₹42,000/-
+                {cms.indiaPackagePrice || '₹42,000/-'}
               </p>
               <p className="mt-2 text-xs text-[#3B0A54]/80">
                 Complete 35–45 Days Azizia Meals + 4-Container Thermos Tiffin &amp; Water Flask included.
@@ -650,7 +650,7 @@ export default function HomePage() {
                 On-Arrival Booking in Saudi Arabia
               </p>
               <p className="mt-2 font-serif-display text-4xl font-extrabold text-white">
-                ₹47,000/-
+                {cms.saudiPackagePrice || '₹47,000/-'}
               </p>
               <p className="mt-2 text-xs text-[#F4EFE6]">
                 Full Hajj 2026 Azizia Meal Plan + 4-Container Thermos Tiffin &amp; Insulated Flask.

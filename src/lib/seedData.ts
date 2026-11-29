@@ -63,6 +63,8 @@ export const INITIAL_CMS: CmsConfig = {
   email: 'faithfoodindustries@gmail.com',
   website: 'www.faithfood.com',
   phones: ['+91 8793939393', '0582995252'],
+  indiaPackagePrice: '₹42,000/-',
+  saudiPackagePrice: '₹47,000/-',
   offices: [
     {
       id: 'india-office',
