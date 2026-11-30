@@ -234,6 +234,20 @@ class SirenGenerator {
   public get playing() {
     return this.isPlaying;
   }
+
+  public unlockAudio() {
+    return this.unlockAndArm();
+  }
+
+  public startSiren() {
+    return this.start();
+  }
+
+  public stopSiren() {
+    return this.stop();
+  }
 }
 
 export const emergencySiren = new SirenGenerator();
+export const AlarmAudioEngine = SirenGenerator;
+export const alarmEngine = emergencySiren;

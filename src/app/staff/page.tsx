@@ -21,6 +21,7 @@ import {
   Square,
   Trash2,
   Truck,
+  User,
   Users,
   Volume2,
   VolumeX,
@@ -38,6 +39,7 @@ import {
   getAlertRemainingQty,
   getAlertTotalQty,
   isAlertDelivered,
+  isAlertUnclaimed,
 } from '@/lib/alertUtils';
 import { getEffectiveHajjMode, isBuildingAwayToday } from '@/lib/analyticsUtils';
 import { computeRoleEtaMinutes, getGoogleMapsNavUrl } from '@/lib/gpsUtils';
@@ -91,6 +93,9 @@ export default function StaffFieldAppPage() {
     pendingAlert: EmergencyAlert;
     minsAgo: number;
   } | null>(null);
+
+  // 4-Tab Mobile Dashboard Navigation
+  const [activeStaffTab, setActiveStaffTab] = useState<'emergency' | 'incoming' | 'closing' | 'profile'>('emergency');
 
   useEffect(() => {
     Promise.resolve().then(() => {
@@ -333,14 +338,20 @@ export default function StaffFieldAppPage() {
   const autoMenuDishes = state.menu[selectedDay]?.[selectedMeal] || [];
   const externalUnclaimedAlerts = state.alerts.filter(
     (a) =>
-      a.status === 'Unclaimed' &&
+      isAlertUnclaimed(a.status) &&
       a.requesterStaffId !== loggedInStaff.id &&
       (a.requesterBuilding ?? a.buildingNo) !== myBuilding
   );
   const myPendingAlerts = state.alerts.filter(
     (a) =>
-      a.status !== 'Delivered' &&
+      !isAlertDelivered(a.status) &&
       (a.requesterStaffId === loggedInStaff.id || (a.requesterBuilding ?? a.buildingNo) === myBuilding)
+  );
+  const incomingAlerts = state.alerts.filter(
+    (a) =>
+      !isAlertDelivered(a.status) &&
+      a.requesterStaffId !== loggedInStaff.id &&
+      (a.requesterBuilding ?? a.buildingNo) !== myBuilding
   );
 
   const adjustItemQty = (name: string, delta: number, unit = 'pcs') => {
@@ -520,237 +531,140 @@ export default function StaffFieldAppPage() {
     await dispatchNewAlert(newAlert);
   };
 
+  const myCompletedDeliveriesCount = state.alerts.filter((a) =>
+    getActiveClaims(a).some((c) => c.staff_id === loggedInStaff.id) && isAlertDelivered(a.status)
+  ).length;
+
   return (
-    <div className="mx-auto max-w-2xl px-4 py-6 sm:px-6">
-      {/* Prominent Activate Loud Alarm & Background Alerts Banner */}
-      {!audioUnlocked && (
-        <button
-          type="button"
-          onClick={async () => {
-            await emergencySiren.unlockAndArm();
-            setAudioUnlocked(true);
-          }}
-          className="mb-4 flex w-full items-center justify-center gap-2 rounded-2xl border-2 border-[#FBBF24] bg-[#240436] px-4 py-3.5 text-xs font-extrabold text-[#FBBF24] shadow-lg"
-        >
-          <BellRing className="h-5 w-5 animate-bounce" />
-          ACTIVATE LOUD ALARM, SCREEN WAKE-LOCK &amp; BACKGROUND ALERTS
-        </button>
-      )}
-
-      {/* 5-Day Hajj Pause Banner + Madinah/Ziyarat Building Away Toggle */}
-      {(() => {
-        const todayStr = new Date().toISOString().slice(0, 10);
-        const hajjMode = getEffectiveHajjMode(state, todayStr);
-        const myBldgObj = state.buildings.find((b) => b.buildingNo === myBuilding);
-        const bldgAway = myBldgObj ? isBuildingAwayToday(myBldgObj, todayStr) : false;
-        const stayBackPax = hajjMode.stayBackByBuilding[myBuilding] ?? 0;
-
-        return (
-          <div className="mb-4 space-y-2.5">
-            {hajjMode.active && (
-              <div className="flex items-center gap-3 rounded-2xl border-2 border-[#FBBF24] bg-[#240436] p-4 text-[#FBBF24] shadow-lg">
-                <PauseCircle className="h-6 w-6 shrink-0 text-[#FBBF24]" />
-                <div>
-                  <p className="text-xs font-extrabold uppercase tracking-wide">
-                    5-Day Hajj Mode ACTIVE ({hajjMode.resumePct}% Dispatch)
-                  </p>
-                  <p className="mt-0.5 text-[11px] font-semibold text-amber-100">
-                    {hajjMode.resumePct === 0
-                      ? `Azizia normal dispatches paused. Building #${myBuilding} Stay-Back Override: ${stayBackPax} Pax.`
-                      : `Nafar-e-Awwal / Sani Ramp-Up at ${hajjMode.resumePct}% active headcount.`}
-                  </p>
-                </div>
-              </div>
-            )}
-
-            <div className="glass-card flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-2.5">
-              <span className="text-xs font-extrabold text-[#240436]">
-                Building #{String(myBuilding).padStart(2, '0')} Status:{' '}
-                <span className={bldgAway ? 'text-amber-700' : 'text-emerald-700'}>
-                  {bldgAway ? 'Away — Madinah / Ziyarat (0 Pax)' : 'Active in Azizia'}
-                </span>
+    <div className="mx-auto max-w-2xl px-4 pb-28 pt-3 sm:px-6">
+      {/* TOP STICKY STATUS BAR */}
+      <div className="sticky top-14 z-30 mb-4 rounded-2xl border border-[#FBBF24]/40 bg-[#240436]/95 p-3 text-white shadow-xl backdrop-blur">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 rounded-full bg-[#FBBF24] px-2 py-0.5 text-[10px] font-extrabold text-[#160222]">
+                <Building2 className="h-3 w-3" />
+                Bldg #{String(myBuilding).padStart(2, '0')}
               </span>
-              <button
-                type="button"
-                onClick={async () => {
-                  await dispatchAction({
-                    type: 'TOGGLE_BUILDING_AWAY',
-                    buildingNo: myBuilding,
-                    awayMadinah: !bldgAway,
-                  });
-                  showNotice(
-                    !bldgAway
-                      ? `Building #${myBuilding} marked Away — Madinah / Ziyarat (0 Pax)`
-                      : `Building #${myBuilding} marked Active in Azizia`
-                  );
-                }}
-                className={`rounded-xl px-3 py-1.5 text-[11px] font-extrabold transition ${
-                  bldgAway
-                    ? 'bg-emerald-600 text-white'
-                    : 'bg-amber-100 text-amber-950 border border-amber-300'
-                }`}
-              >
-                {bldgAway ? 'Mark Active in Azizia' : 'Away — Madinah / Ziyarat'}
-              </button>
+              <span className="truncate text-xs font-extrabold text-white">{loggedInStaff.name}</span>
             </div>
+            <p className="mt-0.5 text-[10px] font-semibold text-amber-200">{loggedInStaff.role}</p>
           </div>
-        );
-      })()}
 
-      {/* Calm Inline Confirmation Card for Requester's Own Alerts (Sender Exclusion) */}
-      {myPendingAlerts.map((myAlt) => (
-        <div
-          key={myAlt.id}
-          className="mb-4 rounded-2xl border-2 border-emerald-400 bg-emerald-50 p-4 text-emerald-950 shadow-sm"
-        >
-          <p className="text-xs font-extrabold uppercase text-emerald-800">
-            Alert Broadcasted! Waiting for nearby staff or Admin to accept...
-          </p>
-          <p className="mt-1 text-sm font-extrabold text-[#240436]">
-            LOCKED REQUEST: {myAlt.itemName} • Building #{myAlt.buildingNo}
-          </p>
-          <p className="mt-1 text-xs font-semibold">
-            Live Status: <strong>{myAlt.status.toUpperCase()}</strong>
-            {myAlt.assignedStaffName ? ` — Assigned to ${myAlt.assignedStaffName}` : ''}
-          </p>
-          {myAlt.claimedByStaff && (
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white p-2.5 text-xs font-bold text-[#240436]">
-              <span>
-                Supplied by: {myAlt.claimedByStaff} (
-                {myAlt.claimedByRole ? `${myAlt.claimedByRole} • ` : ''}Building #{myAlt.claimedByBuilding}
-                {myAlt.claimedByPhone ? ` • ${myAlt.claimedByPhone}` : ''}) • ETA {myAlt.etaMinutes}m
-              </span>
-              {myAlt.claimedByPhone && (
-                <a
-                  href={`tel:${myAlt.claimedByPhone}`}
-                  className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-extrabold text-white"
-                >
-                  Call Supplier
-                </a>
-              )}
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {/* Network Status Pill */}
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                !isOnline
+                  ? 'bg-rose-600 text-white'
+                  : pendingOfflineCount > 0
+                  ? 'bg-amber-500 text-[#160222]'
+                  : 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+              }`}
+            >
+              {isOnline ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
+              {!isOnline
+                ? `🔴 Offline (${pendingOfflineCount})`
+                : pendingOfflineCount > 0
+                ? `🟡 Syncing (${pendingOfflineCount})`
+                : '🟢 Online'}
+            </span>
+
+            {/* Live GPS Duty Toggle */}
+            <button
+              type="button"
+              onClick={() => {
+                const next = !gpsSharing;
+                setGpsSharing(next);
+                dispatchAction({
+                  type: 'UPDATE_STAFF_LOCATION',
+                  staffId: loggedInStaff.id,
+                  mapX: loggedInStaff.mapX,
+                  mapY: loggedInStaff.mapY,
+                  isOnlineDuty: next,
+                });
+                upsertStaffLocationSupabase({
+                  ...loggedInStaff,
+                  isOnlineDuty: next,
+                  lastSeen: next ? 'Live • Just now' : 'Offline',
+                });
+              }}
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                gpsSharing ? 'bg-emerald-600 text-white' : 'bg-white/15 text-amber-100'
+              }`}
+            >
+              <MapPin className="h-3 w-3" />
+              {gpsSharing ? 'GPS ON' : 'GPS OFF'}
+            </button>
+          </div>
         </div>
-      ))}
+
+        {/* Alarm Sound Unlock + 2-Second Test Siren */}
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2">
+          <button
+            type="button"
+            onClick={async () => {
+              await emergencySiren.unlockAndArm();
+              setAudioUnlocked(true);
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-[10px] font-extrabold ${
+              audioUnlocked
+                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+                : 'animate-pulse bg-[#FBBF24] text-[#160222]'
+            }`}
+          >
+            <BellRing className="h-3.5 w-3.5" />
+            {audioUnlocked ? '🔊 Alarm Sound: ACTIVE' : '🔊 Alarm Sound: TAP TO ENABLE'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              emergencySiren.unlockAndArm();
+              setAudioUnlocked(true);
+              if (sirenTesting) {
+                emergencySiren.stop();
+                setSirenTesting(false);
+              } else {
+                emergencySiren.start();
+                setSirenTesting(true);
+                setTimeout(() => {
+                  emergencySiren.stop();
+                  setSirenTesting(false);
+                }, 2000);
+              }
+            }}
+            className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-[10px] font-extrabold ${
+              sirenTesting ? 'bg-red-600 text-white animate-pulse' : 'bg-white/15 text-[#FBBF24]'
+            }`}
+          >
+            {sirenTesting ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
+            {sirenTesting ? 'Stop Test' : 'Test Siren (2s)'}
+          </button>
+        </div>
+      </div>
 
       {/* Flashing Priority Banner on OTHER Staff Screens */}
       {externalUnclaimedAlerts.length > 0 && (
-        <div className="emergency-pulse mb-4 rounded-2xl bg-gradient-to-r from-red-700 via-red-600 to-[#F39C12] p-4 text-white shadow-xl">
+        <button
+          type="button"
+          onClick={() => setActiveStaffTab('incoming')}
+          className="emergency-pulse mb-4 w-full rounded-2xl bg-gradient-to-r from-red-700 via-red-600 to-[#F39C12] p-4 text-left text-white shadow-xl"
+        >
           <div className="flex items-center gap-2.5">
-            <AlertTriangle className="h-6 w-6 animate-bounce text-[#FBBF24]" />
+            <AlertTriangle className="h-6 w-6 shrink-0 animate-bounce text-[#FBBF24]" />
             <div>
               <p className="text-xs font-extrabold uppercase">
                 NEEDED: {externalUnclaimedAlerts[0].itemName} • Building {externalUnclaimedAlerts[0].buildingNo} (
                 {externalUnclaimedAlerts[0].dayOfWeek || selectedDay} {externalUnclaimedAlerts[0].mealType})
               </p>
               <p className="text-[11px] font-semibold">
-                Tap &ldquo;MAIN DE RAHA HOON&rdquo; below if your building can supply!
+                Tap here to open Incoming Alerts &amp; reply &ldquo;MAIN DE RAHA HOON&rdquo;!
               </p>
             </div>
           </div>
-        </div>
+        </button>
       )}
-
-      {/* Locked Staff Header */}
-      <div className="mb-5 rounded-3xl bg-[#240436] p-5 text-white shadow-xl">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FBBF24] px-3 py-0.5 text-[10px] font-extrabold text-[#160222]">
-            <Building2 className="h-3.5 w-3.5" />
-            {loggedInStaff.role.toUpperCase()}
-          </span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                emergencySiren.unlockAndArm();
-                setAudioUnlocked(true);
-                if (sirenTesting) {
-                  emergencySiren.stop();
-                  setSirenTesting(false);
-                } else {
-                  emergencySiren.start();
-                  setSirenTesting(true);
-                }
-              }}
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-extrabold ${
-                sirenTesting ? 'bg-red-600 text-white animate-pulse' : 'bg-white/15 text-[#FBBF24]'
-              }`}
-            >
-              {sirenTesting ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
-              {sirenTesting ? 'Stop Test' : 'Test Siren'}
-            </button>
-            <span className="inline-flex items-center gap-1 text-xs font-bold">
-              {isOnline ? <Wifi className="h-3.5 w-3.5 text-emerald-400" /> : <WifiOff className="h-3.5 w-3.5 text-amber-400" />}
-              {isOnline ? 'Online' : `Offline (${pendingOfflineCount})`}
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                dispatchAction({
-                  type: 'UPDATE_STAFF_LOCATION',
-                  staffId: loggedInStaff.id,
-                  mapX: loggedInStaff.mapX,
-                  mapY: loggedInStaff.mapY,
-                  isOnlineDuty: false,
-                });
-                upsertStaffLocationSupabase({
-                  ...loggedInStaff,
-                  isOnlineDuty: false,
-                  lastSeen: 'Offline',
-                });
-                sessionStorage.removeItem(STAFF_SESSION_KEY);
-                setLoggedInStaff(null);
-              }}
-              className="rounded-lg bg-rose-600/80 p-1.5 text-white"
-              aria-label="Logout"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </div>
-
-        <h1 className="mt-2 font-serif-display text-xl font-extrabold text-white">
-          {loggedInStaff.name} • Building #{String(myBuilding).padStart(2, '0')}
-        </h1>
-
-        <div className="mt-3 flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              const next = !gpsSharing;
-              setGpsSharing(next);
-              dispatchAction({
-                type: 'UPDATE_STAFF_LOCATION',
-                staffId: loggedInStaff.id,
-                mapX: loggedInStaff.mapX,
-                mapY: loggedInStaff.mapY,
-                isOnlineDuty: next,
-              });
-              upsertStaffLocationSupabase({
-                ...loggedInStaff,
-                isOnlineDuty: next,
-                lastSeen: next ? 'Live • Just now' : 'Offline',
-              });
-            }}
-            className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-[11px] font-bold ${
-              gpsSharing ? 'bg-emerald-500 text-white' : 'bg-white/10 text-[#F4EFE6]'
-            }`}
-          >
-            <MapPin className="h-3.5 w-3.5" />
-            {gpsSharing ? 'Live Duty & GPS Sharing: ON' : 'Live Duty & GPS Sharing: OFF'}
-          </button>
-          <button
-            type="button"
-            onClick={() => setDemoGpsSim((v) => !v)}
-            className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-[11px] font-bold ${
-              demoGpsSim ? 'bg-[#FBBF24] text-[#160222]' : 'bg-white/10 text-[#F4EFE6]'
-            }`}
-          >
-            <Navigation className="h-3.5 w-3.5" />
-            {demoGpsSim ? 'Simulating Azizia Movement...' : 'Simulate Movement in Azizia'}
-          </button>
-        </div>
-      </div>
 
       {notice && (
         <div className="mb-4 flex items-center gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 p-3.5 text-xs font-bold text-emerald-900">
@@ -758,6 +672,83 @@ export default function StaffFieldAppPage() {
           {notice}
         </div>
       )}
+
+      {/* TAB 1: EMERGENCY HOME TAB */}
+      {activeStaffTab === 'emergency' && (
+        <>
+          {/* Calm Inline Confirmation Card for Requester's Own Alerts (Sender Exclusion) */}
+          {myPendingAlerts.length > 0 && (
+            <div className="mb-5 space-y-3">
+              <h2 className="font-serif-display text-base font-extrabold text-[#240436]">
+                My Sent Requests (Live Status Tracker)
+              </h2>
+              {myPendingAlerts.map((myAlt) => {
+                const claims = getActiveClaims(myAlt);
+                const totalQty = getAlertTotalQty(myAlt);
+                const claimedQty = getAlertClaimedQty(myAlt);
+                return (
+                  <div
+                    key={myAlt.id}
+                    className="rounded-2xl border-2 border-emerald-400 bg-emerald-50 p-4 text-emerald-950 shadow-sm"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-extrabold uppercase text-emerald-800">
+                        {claims.length > 0
+                          ? `Help on the way! (${claimedQty}/${totalQty} ${myAlt.unit})`
+                          : 'Alert Broadcasted! Waiting for response...'}
+                      </p>
+                      <span className="rounded-full bg-[#240436] px-2 py-0.5 text-[10px] font-extrabold text-[#FBBF24]">
+                        {myAlt.status.toUpperCase()}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-sm font-extrabold text-[#240436]">
+                      LOCKED REQUEST: {myAlt.itemName} • Building #{myAlt.buildingNo}
+                    </p>
+                    {claims.map((claim) => (
+                      <ClaimCountdownBadge
+                        key={claim.claim_id}
+                        claim={claim}
+                        unit={myAlt.unit}
+                        canRelease={false}
+                      />
+                    ))}
+                    {claims.length === 0 && myAlt.claimedByStaff && (
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white p-2.5 text-xs font-bold text-[#240436]">
+                        <span>
+                          Supplied by: {myAlt.claimedByStaff} (Building #{myAlt.claimedByBuilding}) • ETA{' '}
+                          {myAlt.etaMinutes}m
+                        </span>
+                        {myAlt.claimedByPhone && (
+                          <a
+                            href={`tel:${myAlt.claimedByPhone}`}
+                            className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-extrabold text-white"
+                          >
+                            Call Supplier
+                          </a>
+                        )}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        emergencySiren.stop();
+                        dispatchAction({
+                          type: 'UPDATE_ALERT_STATUS',
+                          alertId: myAlt.id,
+                          status: 'DELIVERED',
+                        });
+                        showNotice(`Building #${myBuilding} confirmed: Khana Mil Gaya! Inventory synced.`);
+                      }}
+                      className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-extrabold text-white shadow hover:bg-emerald-700"
+                    >
+                      <CheckCircle2 className="h-4 w-4" />
+                      ✓ Khana Mil Gaya (Confirm Received)
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
       {/* SMART DAY & MEAL AUTO-MENU SHORTAGE TRIGGER */}
       <form
@@ -1041,15 +1032,21 @@ export default function StaffFieldAppPage() {
           </div>
         </div>
       )}
+        </>
+      )}
 
-      {/* ACTIVE ALERTS ("MAIN DE RAHA HOON" + "KHANA MIL GAYA") */}
+      {/* TAB 2: INCOMING ALERTS TAB */}
+      {activeStaffTab === 'incoming' && (
       <div className="mb-6 space-y-3">
         <h2 className="font-serif-display text-lg font-extrabold text-[#240436]">
-          Live 30-Building Shortage Board ({state.alerts.filter((a) => !isAlertDelivered(a.status)).length})
+          Incoming Alerts from Other Buildings ({incomingAlerts.length})
         </h2>
-        {state.alerts
-          .filter((a) => !isAlertDelivered(a.status))
-          .map((alert) => {
+        {incomingAlerts.length === 0 ? (
+          <div className="glass-card rounded-2xl p-6 text-center text-xs font-bold text-[#531274]">
+            No active shortage requests from other buildings right now.
+          </div>
+        ) : (
+        incomingAlerts.map((alert) => {
             const isMyBuildingRequest =
               alert.requesterStaffId === loggedInStaff.id ||
               (alert.requesterBuilding ?? alert.buildingNo) === myBuilding;
@@ -1228,9 +1225,14 @@ export default function StaffFieldAppPage() {
                 )}
               </div>
             );
-          })}
+          })
+        )}
       </div>
+      )}
 
+      {/* TAB 3: MEAL CLOSING & CENTRAL KITCHEN DISPATCH TAB */}
+      {activeStaffTab === 'closing' && (
+        <>
       {/* Central Kitchen 1-Tap Dispatch (Shown to Central Kitchen Head) */}
       {loggedInStaff.role === 'Central Kitchen Head' && (
         <div className="glass-card mb-6 space-y-3 rounded-3xl border-2 border-[#F39C12]/40 p-5">
@@ -1494,16 +1496,178 @@ export default function StaffFieldAppPage() {
           </form>
         );
       })()}
+        </>
+      )}
 
-      <div className="mt-6 flex justify-between text-xs font-bold text-[#3B0A54]">
-        <Link href="/" className="hover:underline">
-          ← Public Site
-        </Link>
-        <Link href="/admin" className="inline-flex items-center gap-1 hover:underline">
-          <ShieldCheck className="h-3.5 w-3.5" />
-          Admin Command Center →
-        </Link>
-      </div>
+      {/* TAB 4: PROFILE & SHIFT TAB */}
+      {activeStaffTab === 'profile' && (
+        <div className="space-y-4">
+          {(() => {
+            const todayStr = new Date().toISOString().slice(0, 10);
+            const hajjMode = getEffectiveHajjMode(state, todayStr);
+            const myBldgObj = state.buildings.find((b) => b.buildingNo === myBuilding);
+            const bldgAway = myBldgObj ? isBuildingAwayToday(myBldgObj, todayStr) : false;
+            const stayBackPax = hajjMode.stayBackByBuilding[myBuilding] ?? 0;
+
+            return (
+              <>
+                <div className="rounded-3xl bg-[#240436] p-5 text-white shadow-xl">
+                  <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#FBBF24]">
+                    Staff Shift Summary
+                  </p>
+                  <h2 className="mt-1 font-serif-display text-xl font-extrabold">
+                    {loggedInStaff.name}
+                  </h2>
+                  <p className="text-xs font-semibold text-amber-100">
+                    {loggedInStaff.role} • Building #{String(myBuilding).padStart(2, '0')} • {loggedInStaff.phone}
+                  </p>
+                  <div className="mt-4 grid grid-cols-2 gap-3">
+                    <div className="rounded-2xl bg-white/10 p-3">
+                      <p className="text-[10px] font-bold uppercase text-amber-200">Deliveries Completed</p>
+                      <p className="mt-1 text-2xl font-extrabold text-[#FBBF24]">{myCompletedDeliveriesCount}</p>
+                    </div>
+                    <div className="rounded-2xl bg-white/10 p-3">
+                      <p className="text-[10px] font-bold uppercase text-amber-200">Building Headcount</p>
+                      <p className="mt-1 text-2xl font-extrabold text-white">
+                        {bldgAway ? 0 : myBldgObj?.activeHajjis ?? 0} Pax
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {hajjMode.active && (
+                  <div className="flex items-center gap-3 rounded-2xl border-2 border-[#FBBF24] bg-[#240436] p-4 text-[#FBBF24] shadow-lg">
+                    <PauseCircle className="h-6 w-6 shrink-0 text-[#FBBF24]" />
+                    <div>
+                      <p className="text-xs font-extrabold uppercase tracking-wide">
+                        5-Day Hajj Mode ACTIVE ({hajjMode.resumePct}% Dispatch)
+                      </p>
+                      <p className="mt-0.5 text-[11px] font-semibold text-amber-100">
+                        {hajjMode.resumePct === 0
+                          ? `Azizia normal dispatches paused. Building #${myBuilding} Stay-Back Override: ${stayBackPax} Pax.`
+                          : `Nafar-e-Awwal / Sani Ramp-Up at ${hajjMode.resumePct}% active headcount.`}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                <div className="glass-card flex flex-wrap items-center justify-between gap-2 rounded-2xl p-4">
+                  <span className="text-xs font-extrabold text-[#240436]">
+                    Building #{String(myBuilding).padStart(2, '0')} Status:{' '}
+                    <span className={bldgAway ? 'text-amber-700' : 'text-emerald-700'}>
+                      {bldgAway ? 'Away — Madinah / Ziyarat (0 Pax)' : 'Active in Azizia'}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await dispatchAction({
+                        type: 'TOGGLE_BUILDING_AWAY',
+                        buildingNo: myBuilding,
+                        awayMadinah: !bldgAway,
+                      });
+                      showNotice(
+                        !bldgAway
+                          ? `Building #${myBuilding} marked Away — Madinah / Ziyarat (0 Pax)`
+                          : `Building #${myBuilding} marked Active in Azizia`
+                      );
+                    }}
+                    className={`rounded-xl px-3 py-1.5 text-[11px] font-extrabold transition ${
+                      bldgAway
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-amber-100 text-amber-950 border border-amber-300'
+                    }`}
+                  >
+                    {bldgAway ? 'Mark Active in Azizia' : 'Away — Madinah / Ziyarat'}
+                  </button>
+                </div>
+
+                <div className="glass-card space-y-2.5 rounded-2xl p-4">
+                  <button
+                    type="button"
+                    onClick={() => setDemoGpsSim((v) => !v)}
+                    className={`flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-extrabold ${
+                      demoGpsSim ? 'bg-[#FBBF24] text-[#160222]' : 'bg-[#F4EFE6] text-[#240436]'
+                    }`}
+                  >
+                    <Navigation className="h-4 w-4" />
+                    {demoGpsSim ? 'Simulating Azizia Movement...' : 'Simulate Movement in Azizia'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      dispatchAction({
+                        type: 'UPDATE_STAFF_LOCATION',
+                        staffId: loggedInStaff.id,
+                        mapX: loggedInStaff.mapX,
+                        mapY: loggedInStaff.mapY,
+                        isOnlineDuty: false,
+                      });
+                      upsertStaffLocationSupabase({
+                        ...loggedInStaff,
+                        isOnlineDuty: false,
+                        lastSeen: 'Offline',
+                      });
+                      sessionStorage.removeItem(STAFF_SESSION_KEY);
+                      setLoggedInStaff(null);
+                    }}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-rose-600 px-4 py-3 text-xs font-extrabold text-white hover:bg-rose-700"
+                  >
+                    <LogOut className="h-4 w-4" />
+                    Logout &amp; End Duty Shift
+                  </button>
+                </div>
+              </>
+            );
+          })()}
+
+          <div className="mt-4 flex justify-between text-xs font-bold text-[#3B0A54]">
+            <Link href="/" className="hover:underline">
+              ← Public Site
+            </Link>
+            <Link href="/admin" className="inline-flex items-center gap-1 hover:underline">
+              <ShieldCheck className="h-3.5 w-3.5" />
+              Admin Command Center →
+            </Link>
+          </div>
+        </div>
+      )}
+
+      {/* FIXED MOBILE BOTTOM NAVIGATION BAR */}
+      <nav
+        aria-label="Staff Dashboard Navigation"
+        className="fixed inset-x-0 bottom-0 z-40 border-t border-[#E8DEC8] bg-white/95 px-2 py-2 shadow-[0_-4px_20px_rgba(22,2,34,0.12)] backdrop-blur"
+      >
+        <div className="mx-auto grid max-w-2xl grid-cols-4 gap-1">
+          {[
+            { id: 'emergency' as const, label: 'Emergency', icon: Flame, badge: myPendingAlerts.length },
+            { id: 'incoming' as const, label: 'Incoming', icon: BellRing, badge: incomingAlerts.length },
+            { id: 'closing' as const, label: 'Closing', icon: ClipboardCheck, badge: 0 },
+            { id: 'profile' as const, label: 'Profile', icon: User, badge: 0 },
+          ].map(({ id, label, icon: Icon, badge }) => {
+            const active = activeStaffTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveStaffTab(id)}
+                className={`relative flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[11px] font-extrabold transition ${
+                  active ? 'bg-[#240436] text-[#FBBF24]' : 'text-[#531274] hover:bg-[#F4EFE6]'
+                }`}
+              >
+                <Icon className="h-4 w-4" />
+                <span>{label}</span>
+                {badge > 0 && (
+                  <span className="absolute right-2 top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-600 px-1 text-[9px] font-extrabold text-white">
+                    {badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </nav>
     </div>
   );
 }
