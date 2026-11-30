@@ -142,10 +142,16 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
   const [staleOfflineAlerts, setStaleOfflineAlerts] = useState<Array<OfflineQueueItem & { ageMins: number }>>([]);
   const channelRef = useRef<BroadcastChannel | null>(null);
   const simulatedOfflineRef = useRef<boolean>(false);
+  const optimisticDeliveredRef = useRef<Map<string, number>>(new Map());
+  const lastSerializedRef = useRef<string>('');
 
   const persistLocal = useCallback((next: FaithFoodState) => {
     try {
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(next));
+      const sanitized: FaithFoodState = {
+        ...next,
+        alerts: (next.alerts || []).filter((a) => a.id !== 'ALT-1001'),
+      };
+      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(sanitized));
     } catch {
       // ignore quota errors
     }
@@ -157,8 +163,23 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
       const res = await fetch('/api/state', { cache: 'no-store' });
       if (res.ok) {
         const data = (await res.json()) as FaithFoodState;
-        setState(data);
-        persistLocal(data);
+        const now = Date.now();
+        const cleanedAlerts = (data.alerts || [])
+          .filter((a) => a.id !== 'ALT-1001')
+          .map((a) => {
+            const optTs = optimisticDeliveredRef.current.get(a.id);
+            if (optTs && now - optTs < 20000 && a.status !== 'DELIVERED') {
+              return { ...a, status: 'DELIVERED' as const };
+            }
+            return a;
+          });
+        const cleaned: FaithFoodState = { ...data, alerts: cleanedAlerts };
+        const serialized = JSON.stringify(cleaned);
+        if (serialized !== lastSerializedRef.current) {
+          lastSerializedRef.current = serialized;
+          setState(cleaned);
+          persistLocal(cleaned);
+        }
       }
     } catch {
       // keep cached state
@@ -261,7 +282,12 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
       try {
         const cached = localStorage.getItem(LOCAL_STORAGE_KEY);
         if (cached) {
-          setState(JSON.parse(cached) as FaithFoodState);
+          const parsed = JSON.parse(cached) as FaithFoodState;
+          const sanitized: FaithFoodState = {
+            ...parsed,
+            alerts: (parsed.alerts || []).filter((a) => a.id !== 'ALT-1001'),
+          };
+          setState(sanitized);
         }
       } catch {
         // ignore
@@ -467,6 +493,9 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
 
   const dispatchAction = useCallback(
     async (action: ActionPayload) => {
+      if (action.type === 'UPDATE_ALERT_STATUS' && action.status === 'DELIVERED') {
+        optimisticDeliveredRef.current.set(action.alertId, Date.now());
+      }
       const onlineNow = (typeof navigator !== 'undefined' ? navigator.onLine : true) && !simulatedOffline;
 
       if (!onlineNow) {
@@ -502,9 +531,15 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
         });
         const data = await res.json();
         if (!res.ok) {
+          console.error('[dispatchAction] Server error:', data.error);
           return { ok: false, error: data.error || 'Operation failed' };
         }
-        const next = data as FaithFoodState;
+        const rawNext = data as FaithFoodState;
+        const next: FaithFoodState = {
+          ...rawNext,
+          alerts: (rawNext.alerts || []).filter((a) => a.id !== 'ALT-1001'),
+        };
+        lastSerializedRef.current = JSON.stringify(next);
         setState(next);
         persistLocal(next);
         channelRef.current?.postMessage({ type: 'STATE_UPDATED', state: next });

@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import { motion, useScroll, useSpring } from 'framer-motion';
 import {
   Menu,
@@ -17,6 +18,7 @@ import { useFaithFood } from '@/context/FaithFoodContext';
 import { useCmsConfig } from '@/hooks/useCmsConfig';
 
 export function Navbar() {
+  const pathname = usePathname();
   const { state, isOnline, pendingOfflineCount, isSyncing, lastSyncNotice, syncOfflineQueueNow } =
     useFaithFood();
   const { cms } = useCmsConfig();
@@ -25,6 +27,10 @@ export function Navbar() {
 
   const { scrollYProgress } = useScroll();
   const scaleX = useSpring(scrollYProgress, { stiffness: 180, damping: 28, restDelta: 0.001 });
+
+  if (pathname?.startsWith('/admin') || pathname?.startsWith('/staff')) {
+    return null;
+  }
 
   const visibleReviewCount = reviews.filter((r) => !r.hidden).length;
 

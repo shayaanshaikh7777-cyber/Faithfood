@@ -125,11 +125,67 @@ export async function upsertStaffLocationSupabase(member: StaffMember): Promise<
   }
 }
 
-export async function upsertEmergencyAlertSupabase(alert: EmergencyAlert): Promise<void> {
+export async function fetchEmergencyAlertsSupabase(): Promise<EmergencyAlert[] | null> {
   const client = getSupabaseClient();
-  if (!client) return;
+  if (!client) return null;
   try {
-    await client.from('emergency_alerts').upsert({
+    const { data, error } = await client
+      .from('emergency_alerts')
+      .select('*')
+      .order('created_at', { ascending: false });
+    if (error) {
+      console.error('[fetchEmergencyAlertsSupabase]', error.message);
+      return null;
+    }
+    if (!Array.isArray(data)) return [];
+    return data
+      .filter((row) => row.id !== 'ALT-1001')
+      .map((row) => ({
+        id: String(row.id),
+        buildingNo: Number(row.building_no ?? 1),
+        requesterStaffId: row.requester_staff_id ?? undefined,
+        requesterName: row.requester_name ?? undefined,
+        requesterBuilding: row.requester_building ?? row.building_no ?? undefined,
+        requesterLat: row.requester_lat ?? undefined,
+        requesterLng: row.requester_lng ?? undefined,
+        dayOfWeek: row.day_name ?? row.day_of_week ?? undefined,
+        mealType: row.meal_type || 'Lunch',
+        itemName: row.item_name || '',
+        shortageQty: Number(row.shortage_qty ?? row.total_quantity ?? 0),
+        totalQuantity: Number(row.total_quantity ?? row.shortage_qty ?? 0),
+        unit: row.unit || 'pcs',
+        platesCount: row.plates_count ?? undefined,
+        items: Array.isArray(row.items) ? row.items : undefined,
+        remainingQty: Number(row.remaining_qty ?? 0),
+        claimedQuantity: Number(row.claimed_quantity ?? row.claimed_qty ?? 0),
+        claims: Array.isArray(row.claims) ? row.claims : [],
+        voiceNoteData: row.voice_note_data ?? undefined,
+        urgency: row.urgency || 'Critical',
+        status: row.status || 'UNCLAIMED',
+        triggeredBy: row.triggered_by || 'Supervisor',
+        triggeredAt: row.triggered_at || row.created_at || new Date().toISOString(),
+        claimedByBuilding: row.claimed_by_building ?? undefined,
+        claimedByStaff: row.claimed_by_staff ?? undefined,
+        claimedByPhone: row.claimed_by_phone ?? undefined,
+        claimedByRole: row.claimed_by_role ?? undefined,
+        claimedQty: row.claimed_qty ?? undefined,
+        etaMinutes: row.eta_minutes ?? undefined,
+        claimedAt: row.claimed_at ?? undefined,
+        deliveredAt: row.delivered_at ?? undefined,
+        assignedStaffId: row.assigned_staff_id ?? undefined,
+        assignedStaffName: row.assigned_staff_name ?? undefined,
+      }));
+  } catch (err) {
+    console.error('[fetchEmergencyAlertsSupabase]', err);
+    return null;
+  }
+}
+
+export async function upsertEmergencyAlertSupabase(alert: EmergencyAlert): Promise<{ ok: boolean; error?: string }> {
+  const client = getSupabaseClient();
+  if (!client) return { ok: true };
+  try {
+    const { error } = await client.from('emergency_alerts').upsert({
       id: alert.id,
       building_no: alert.buildingNo,
       requester_staff_id: alert.requesterStaffId ?? null,
@@ -166,8 +222,15 @@ export async function upsertEmergencyAlertSupabase(alert: EmergencyAlert): Promi
       assigned_staff_id: alert.assignedStaffId ?? null,
       assigned_staff_name: alert.assignedStaffName ?? null,
     }, { onConflict: 'id' });
-  } catch {
-    // ignore network errors
+    if (error) {
+      console.error('[upsertEmergencyAlertSupabase]', error.message);
+      return { ok: false, error: error.message };
+    }
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Supabase upsert failed';
+    console.error('[upsertEmergencyAlertSupabase]', msg);
+    return { ok: false, error: msg };
   }
 }
 

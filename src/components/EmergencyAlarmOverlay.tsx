@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
-import { AlertTriangle, Lock, MapPin, Mic, Truck, Volume2, VolumeX, X } from 'lucide-react';
+import { AlertTriangle, Lock, MapPin, Mic, Truck, VolumeX, X } from 'lucide-react';
 import { useFaithFood } from '@/context/FaithFoodContext';
 import { alarmEngine, emergencySiren } from '@/lib/alarmEngine';
 import { haversineMeters } from '@/lib/seedData';
@@ -19,6 +19,28 @@ import {
 } from '@/lib/alertUtils';
 
 const STAFF_SESSION_KEY = 'ffi_staff_session_id_v1';
+const DISMISSED_ALARM_KEY = 'dismissed_alarm_ids';
+
+function loadDismissedAlarmIds(): string[] {
+  if (typeof sessionStorage === 'undefined') return [];
+  try {
+    const raw = sessionStorage.getItem(DISMISSED_ALARM_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? Array.from(new Set(parsed.map(String))) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveDismissedAlarmIds(ids: string[]) {
+  if (typeof sessionStorage === 'undefined') return;
+  try {
+    sessionStorage.setItem(DISMISSED_ALARM_KEY, JSON.stringify(Array.from(new Set(ids))));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export function EmergencyAlarmOverlay() {
   const { state, dispatchAction } = useFaithFood();
@@ -37,10 +59,21 @@ export function EmergencyAlarmOverlay() {
 
   // Tick every 1s for Wave 1 (0-20s) -> Wave 2 (20s+) & Overdue ETA detection
   useEffect(() => {
-    Promise.resolve().then(() => setNowMs(Date.now()));
+    Promise.resolve().then(() => {
+      setNowMs(Date.now());
+      setDismissedIds(loadDismissedAlarmIds());
+    });
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
+
+  const persistDismissAlert = (alertId: string) => {
+    setDismissedIds((prev) => {
+      const next = Array.from(new Set([...prev, alertId]));
+      saveDismissedAlarmIds(next);
+      return next;
+    });
+  };
 
   const currentStaff = useMemo(() => {
     if (typeof sessionStorage === 'undefined') return null;
@@ -181,8 +214,8 @@ export function EmergencyAlarmOverlay() {
 
   const handleAcknowledgeDismiss = () => {
     if (!topAlert) return;
-    emergencySiren.stop();
-    setDismissedIds((prev) => [...prev, topAlert.id]);
+    alarmEngine.stopSiren();
+    persistDismissAlert(topAlert.id);
     dialogRef.current?.close();
   };
 
@@ -209,7 +242,7 @@ export function EmergencyAlarmOverlay() {
     alarmEngine.stopSiren();
     setSubmitting(false);
     setClaimQty(null);
-    setDismissedIds((prev) => [...prev, topAlert.id]);
+    persistDismissAlert(topAlert.id);
     dialogRef.current?.close();
   };
 
@@ -245,11 +278,16 @@ export function EmergencyAlarmOverlay() {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setSirenMuted((v) => !v)}
+                onClick={() => {
+                  alarmEngine.stopSiren();
+                  setSirenMuted(true);
+                  if (topAlert) persistDismissAlert(topAlert.id);
+                  dialogRef.current?.close();
+                }}
                 className="inline-flex items-center gap-1 rounded-full bg-white/20 px-3 py-1.5 text-xs font-bold text-white hover:bg-white/30"
               >
-                {sirenMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-                {sirenMuted ? 'Unmute' : 'Mute'}
+                <VolumeX className="h-4 w-4" />
+                Mute
               </button>
               <button
                 type="button"

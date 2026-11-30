@@ -329,47 +329,7 @@ export const INITIAL_STAFF: StaffMember[] = [
   },
 ];
 
-export const INITIAL_ALERTS: EmergencyAlert[] = [
-  {
-    id: 'ALT-1001',
-    buildingNo: 7,
-    requesterStaffId: 'SUP07',
-    requesterName: 'Building 7 Supervisor',
-    requesterBuilding: 7,
-    dayOfWeek: 'Sunday',
-    mealType: 'Lunch',
-    itemName: '60 pcs Rumali Roti',
-    shortageQty: 60,
-    totalQuantity: 60,
-    unit: 'pcs',
-    claimedQuantity: 40,
-    remainingQty: 20,
-    claims: [
-      {
-        claim_id: 'CLM-1001-1',
-        staff_id: 'SUP05',
-        staff_name: 'Nadeem Sayyed',
-        staff_phone: '+966 55 100 2005',
-        staff_building: 5,
-        qty: 40,
-        eta_minutes: 6,
-        claimed_at: new Date(Date.now() - 3 * 60 * 1000).toISOString(),
-        status: 'IN_TRANSIT',
-      },
-    ],
-    urgency: 'High',
-    status: 'PARTIALLY_CLAIMED',
-    triggeredBy: 'Building 7 Supervisor',
-    triggeredAt: new Date(Date.now() - 12 * 60 * 1000).toISOString(),
-    claimedByBuilding: 5,
-    claimedByStaff: 'Nadeem Sayyed',
-    claimedByPhone: '+966 55 100 2005',
-    claimedQty: 40,
-    etaMinutes: 6,
-    assignedStaffId: 'VAN02',
-    assignedStaffName: 'Kitchen Van Beta (Yusuf)',
-  },
-];
+export const INITIAL_ALERTS: EmergencyAlert[] = [];
 
 export const INITIAL_COVER_PACKAGES: CoverPackageRecord[] = [
   {

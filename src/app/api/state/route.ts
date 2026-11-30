@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { readServerState, writeServerState } from '@/lib/serverStore';
-import { fetchSupabaseState, pushSupabaseState, upsertEmergencyAlertSupabase, upsertHajjiReviewsSupabase } from '@/lib/supabase';
+import { fetchEmergencyAlertsSupabase, fetchSupabaseState, pushSupabaseState, upsertEmergencyAlertSupabase, upsertHajjiReviewsSupabase } from '@/lib/supabase';
 import { INITIAL_STATE } from '@/lib/seedData';
 import {
   getActiveClaims,
@@ -26,13 +26,30 @@ import {
 } from '@/types/faithfood';
 
 export async function GET() {
-  const supaState = await fetchSupabaseState();
+  const [supaState, supaAlerts] = await Promise.all([
+    fetchSupabaseState(),
+    fetchEmergencyAlertsSupabase(),
+  ]);
   if (supaState) {
-    writeServerState(supaState);
-    return NextResponse.json(supaState);
+    const merged: FaithFoodState = {
+      ...supaState,
+      alerts:
+        supaAlerts !== null
+          ? supaAlerts
+          : (supaState.alerts || []).filter((a) => a.id !== 'ALT-1001'),
+    };
+    writeServerState(merged);
+    return NextResponse.json(merged);
   }
   const state = readServerState();
-  return NextResponse.json(state);
+  const cleaned: FaithFoodState = {
+    ...state,
+    alerts:
+      supaAlerts !== null
+        ? supaAlerts
+        : (state.alerts || []).filter((a) => a.id !== 'ALT-1001'),
+  };
+  return NextResponse.json(cleaned);
 }
 
 type ActionPayload =

@@ -208,6 +208,7 @@ export default function MasterAdminPage() {
 
   // Auth State
   const [authenticated, setAuthenticated] = useState(false);
+  const [authHydrated, setAuthHydrated] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
 
@@ -304,6 +305,7 @@ export default function MasterAdminPage() {
       if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(SESSION_KEY) === 'true') {
         setAuthenticated(true);
       }
+      setAuthHydrated(true);
       setActiveTabState(parseTabFromQueryOrStorage());
       const curMeal = getCurrentMealType();
       setLedgerMealFilter(curMeal === 'Evening Refreshment' ? 'Lunch' : curMeal);
@@ -486,6 +488,14 @@ export default function MasterAdminPage() {
   const unclaimedAlerts = state.alerts.filter(
     (a) => isAlertUnclaimed(a.status) || a.status === 'PARTIALLY_CLAIMED'
   );
+
+  if (!authHydrated) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#160222] text-[#FBBF24]">
+        <div className="h-8 w-8 animate-spin rounded-full border-4 border-[#FBBF24] border-t-transparent" />
+      </div>
+    );
+  }
 
   if (!authenticated) {
     return (
