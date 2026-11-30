@@ -619,7 +619,18 @@ function applyAction(state: FaithFoodState, action: ActionPayload): { state: Fai
 export async function POST(req: NextRequest) {
   try {
     const body = (await req.json()) as ActionPayload | { type: 'SYNC_BATCH'; actions: ActionPayload[] };
-    let current = (await fetchSupabaseState()) || readServerState();
+    const [supaState, supaAlerts] = await Promise.all([
+      fetchSupabaseState(),
+      fetchEmergencyAlertsSupabase(),
+    ]);
+    const baseState = supaState || readServerState();
+    let current: FaithFoodState = {
+      ...baseState,
+      alerts:
+        supaAlerts !== null
+          ? supaAlerts
+          : (baseState.alerts || []).filter((a) => a.id !== 'ALT-1001'),
+    };
 
     if (body.type === 'SYNC_BATCH') {
       for (const act of body.actions) {
@@ -651,7 +662,13 @@ export async function POST(req: NextRequest) {
       const alertId = body.type === 'TRIGGER_ALERT' ? body.alert.id : body.alertId;
       const updatedAlert = saved.alerts.find((a) => a.id === alertId);
       if (updatedAlert) {
-        await upsertEmergencyAlertSupabase(updatedAlert);
+        const upRes = await upsertEmergencyAlertSupabase(updatedAlert);
+        if (!upRes.ok) {
+          return NextResponse.json(
+            { error: `Supabase emergency_alerts sync failed: ${upRes.error}` },
+            { status: 500 }
+          );
+        }
       }
     }
 
