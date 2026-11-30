@@ -1395,7 +1395,7 @@ export default function MasterAdminPage() {
                           alertStatusFilter === 'ALL' ? 'ring-2 ring-[#240436]' : ''
                         }`}
                       >
-                        <p className="text-[11px] font-bold text-[#531274]">Total Requests Today</p>
+                        <p className="text-[11px] font-bold text-[#531274]">All History ({totalCount})</p>
                         <p className="font-serif-display text-2xl font-extrabold text-[#240436]">
                           {totalCount}
                         </p>
@@ -1407,7 +1407,7 @@ export default function MasterAdminPage() {
                           alertStatusFilter === 'UNCLAIMED' ? 'ring-2 ring-red-600' : ''
                         }`}
                       >
-                        <p className="text-[11px] font-bold text-red-700">Unclaimed / Ringing</p>
+                        <p className="text-[11px] font-bold text-red-700">Active / Ringing</p>
                         <p className="font-serif-display text-2xl font-extrabold text-red-700">
                           {unclaimedCount}
                         </p>
@@ -1419,7 +1419,7 @@ export default function MasterAdminPage() {
                           alertStatusFilter === 'CLAIMED' ? 'ring-2 ring-[#F39C12]' : ''
                         }`}
                       >
-                        <p className="text-[11px] font-bold text-amber-900">Claimed / On The Way</p>
+                        <p className="text-[11px] font-bold text-amber-900">In-Transit</p>
                         <p className="font-serif-display text-2xl font-extrabold text-amber-900">
                           {claimedCount}
                         </p>
@@ -1431,7 +1431,7 @@ export default function MasterAdminPage() {
                           alertStatusFilter === 'DELIVERED' ? 'ring-2 ring-emerald-600' : ''
                         }`}
                       >
-                        <p className="text-[11px] font-bold text-emerald-800">Delivered / Resolved</p>
+                        <p className="text-[11px] font-bold text-emerald-800">Delivered / Completed</p>
                         <p className="font-serif-display text-2xl font-extrabold text-emerald-800">
                           {deliveredCount}
                         </p>
@@ -1477,7 +1477,18 @@ export default function MasterAdminPage() {
                                     : 'bg-amber-200 text-amber-950'
                                 }`}
                               >
-                                {alert.status.toUpperCase()}
+                                {unclaimed
+                                  ? '🔴 UNCLAIMED'
+                                  : delivered
+                                  ? '🟢 DELIVERED'
+                                  : `🟡 ${alert.status.toUpperCase()}`}
+                              </span>
+                              <span className="text-[11px] font-semibold text-[#531274]">
+                                By: {alert.requesterName || alert.triggeredBy || 'Supervisor'} •{' '}
+                                {new Date(alert.triggeredAt).toLocaleTimeString([], {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
                               </span>
                             </div>
                             <DeliveryCountdownTimer

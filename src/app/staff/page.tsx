@@ -38,8 +38,11 @@ import {
   getAlertClaimedQty,
   getAlertRemainingQty,
   getAlertTotalQty,
+  getMySentAlertIds,
   isAlertDelivered,
   isAlertUnclaimed,
+  isMyOwnAlert,
+  saveMySentAlertId,
 } from '@/lib/alertUtils';
 import { getEffectiveHajjMode, isBuildingAwayToday } from '@/lib/analyticsUtils';
 import { computeRoleEtaMinutes, getGoogleMapsNavUrl } from '@/lib/gpsUtils';
@@ -335,23 +338,27 @@ export default function StaffFieldAppPage() {
     );
   }
 
+  const mySentIds = getMySentAlertIds();
+  const currentUserIdentity = {
+    staffId: loggedInStaff.id,
+    phone: loggedInStaff.phone,
+    building: myBuilding,
+  };
   const autoMenuDishes = state.menu[selectedDay]?.[selectedMeal] || [];
   const externalUnclaimedAlerts = state.alerts.filter(
     (a) =>
       isAlertUnclaimed(a.status) &&
-      a.requesterStaffId !== loggedInStaff.id &&
-      (a.requesterBuilding ?? a.buildingNo) !== myBuilding
+      !isMyOwnAlert(a, currentUserIdentity, mySentIds)
   );
   const myPendingAlerts = state.alerts.filter(
     (a) =>
       !isAlertDelivered(a.status) &&
-      (a.requesterStaffId === loggedInStaff.id || (a.requesterBuilding ?? a.buildingNo) === myBuilding)
+      isMyOwnAlert(a, currentUserIdentity, mySentIds)
   );
   const incomingAlerts = state.alerts.filter(
     (a) =>
       !isAlertDelivered(a.status) &&
-      a.requesterStaffId !== loggedInStaff.id &&
-      (a.requesterBuilding ?? a.buildingNo) !== myBuilding
+      !isMyOwnAlert(a, currentUserIdentity, mySentIds)
   );
 
   const adjustItemQty = (name: string, delta: number, unit = 'pcs') => {
@@ -426,6 +433,7 @@ export default function StaffFieldAppPage() {
   };
 
   const dispatchNewAlert = async (alertObj: EmergencyAlert) => {
+    saveMySentAlertId(alertObj.id);
     const res = await dispatchAction({
       type: 'TRIGGER_ALERT',
       alert: alertObj,
@@ -487,6 +495,7 @@ export default function StaffFieldAppPage() {
       buildingNo: myBuilding,
       requesterStaffId: loggedInStaff.id,
       requesterName: loggedInStaff.name,
+      requesterPhone: loggedInStaff.phone,
       requesterBuilding: myBuilding,
       requesterLat: reqLat,
       requesterLng: reqLng,
@@ -704,28 +713,40 @@ export default function StaffFieldAppPage() {
                     <p className="mt-1 text-sm font-extrabold text-[#240436]">
                       LOCKED REQUEST: {myAlt.itemName} • Building #{myAlt.buildingNo}
                     </p>
-                    {claims.map((claim) => (
-                      <ClaimCountdownBadge
-                        key={claim.claim_id}
-                        claim={claim}
-                        unit={myAlt.unit}
-                        canRelease={false}
-                      />
-                    ))}
+                    {claims.length > 0 && (
+                      <div className="mt-2.5 rounded-xl border border-emerald-300 bg-white p-2.5">
+                        <p className="text-[11px] font-extrabold uppercase text-[#240436]">
+                          🚚 Kaun De Raha Hai (Supplier Details)
+                        </p>
+                        {claims.map((claim) => (
+                          <ClaimCountdownBadge
+                            key={claim.claim_id}
+                            claim={claim}
+                            unit={myAlt.unit}
+                            canRelease={false}
+                          />
+                        ))}
+                      </div>
+                    )}
                     {claims.length === 0 && myAlt.claimedByStaff && (
-                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white p-2.5 text-xs font-bold text-[#240436]">
-                        <span>
-                          Supplied by: {myAlt.claimedByStaff} (Building #{myAlt.claimedByBuilding}) • ETA{' '}
-                          {myAlt.etaMinutes}m
-                        </span>
-                        {myAlt.claimedByPhone && (
-                          <a
-                            href={`tel:${myAlt.claimedByPhone}`}
-                            className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-extrabold text-white"
-                          >
-                            Call Supplier
-                          </a>
-                        )}
+                      <div className="mt-2 rounded-xl border border-emerald-300 bg-white p-2.5 text-xs font-bold text-[#240436]">
+                        <p className="text-[11px] font-extrabold uppercase text-emerald-800">
+                          🚚 Kaun De Raha Hai (Supplier Details)
+                        </p>
+                        <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+                          <span>
+                            {myAlt.claimedByStaff} ({myAlt.claimedByRole || 'Staff'}) • 📍 Coming from: Building #
+                            {myAlt.claimedByBuilding} • ETA {myAlt.etaMinutes}m
+                          </span>
+                          {myAlt.claimedByPhone && (
+                            <a
+                              href={`tel:${myAlt.claimedByPhone}`}
+                              className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-extrabold text-white"
+                            >
+                              📞 Call {myAlt.claimedByPhone}
+                            </a>
+                          )}
+                        </div>
                       </div>
                     )}
                     <button
@@ -737,12 +758,12 @@ export default function StaffFieldAppPage() {
                           alertId: myAlt.id,
                           status: 'DELIVERED',
                         });
-                        showNotice(`Building #${myBuilding} confirmed: Khana Mil Gaya! Inventory synced.`);
+                        showNotice(`🟢 DELIVERED (Khana Mil Gaya) — Building #${myBuilding} inventory synced!`);
                       }}
-                      className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-extrabold text-white shadow hover:bg-emerald-700"
+                      className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-3 text-xs font-extrabold text-white shadow-lg hover:bg-emerald-700"
                     >
                       <CheckCircle2 className="h-4 w-4" />
-                      ✓ Khana Mil Gaya (Confirm Received)
+                      ✓ MUJHE KHANA MIL GAYA (Confirm Received)
                     </button>
                   </div>
                 );
@@ -1192,6 +1213,8 @@ export default function StaffFieldAppPage() {
                           claimedByStaff: loggedInStaff.name,
                           claimedByPhone: loggedInStaff.phone,
                           claimedByRole: loggedInStaff.role,
+                          claimedByLat: loggedInStaff.lat,
+                          claimedByLng: loggedInStaff.lng,
                           claimedQty: Math.max(1, Math.min(cQty, remainingQty)),
                           etaMinutes: cEta,
                         });

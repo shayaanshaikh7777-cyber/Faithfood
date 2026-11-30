@@ -2,19 +2,131 @@ import { AlertClaim, AlertStatus, EmergencyAlert, InventoryRecord, StaffMember }
 import { haversineMeters } from './seedData';
 
 export function isAlertDelivered(status: AlertStatus): boolean {
-  return status === 'DELIVERED' || status === 'Delivered';
+  const s = String(status || '').toUpperCase().trim();
+  return s === 'DELIVERED' || s === 'RESOLVED' || s === 'CANCELLED';
 }
 
 export function isAlertUnclaimed(status: AlertStatus): boolean {
-  return status === 'UNCLAIMED' || status === 'Unclaimed';
+  const s = String(status || '').toUpperCase().trim();
+  return s === 'UNCLAIMED';
 }
 
 export function isAlertPartiallyClaimed(status: AlertStatus): boolean {
-  return status === 'PARTIALLY_CLAIMED';
+  const s = String(status || '').toUpperCase().trim();
+  return s === 'PARTIALLY_CLAIMED';
 }
 
 export function isAlertFullyClaimed(status: AlertStatus): boolean {
-  return status === 'FULLY_CLAIMED' || status === 'Claimed' || status === 'Assigned' || status === 'In Transit';
+  const s = String(status || '').toUpperCase().trim();
+  return s === 'FULLY_CLAIMED' || s === 'CLAIMED' || s === 'ASSIGNED' || s === 'IN TRANSIT';
+}
+
+export const MY_SENT_ALERTS_KEY = 'my_sent_alert_ids';
+
+export function normalizePhone(phone?: string | null): string {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (digits.length >= 10) return digits.slice(-10);
+  return digits;
+}
+
+export function extractBuildingNum(val?: string | number | null): number | null {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  const match = String(val || '').match(/\d+/);
+  return match ? Number(match[0]) : null;
+}
+
+export function getMySentAlertIds(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(MY_SENT_ALERTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveMySentAlertId(alertId: string): void {
+  if (typeof window === 'undefined' || !alertId) return;
+  try {
+    const existing = getMySentAlertIds();
+    if (!existing.includes(alertId)) {
+      localStorage.setItem(MY_SENT_ALERTS_KEY, JSON.stringify([alertId, ...existing].slice(0, 50)));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export interface AlertUserIdentity {
+  staffId?: string;
+  phone?: string;
+  building?: number | string | null;
+}
+
+export function isMyOwnAlert(
+  alert: EmergencyAlert,
+  currentUser: AlertUserIdentity | null | undefined,
+  mySentAlertIds: string[] = []
+): boolean {
+  if (mySentAlertIds.includes(alert.id)) return true;
+  if (!currentUser) return false;
+  if (
+    alert.requesterStaffId &&
+    currentUser.staffId &&
+    String(alert.requesterStaffId) === String(currentUser.staffId)
+  ) {
+    return true;
+  }
+  const alertPhone = normalizePhone(alert.requesterPhone);
+  const userPhone = normalizePhone(currentUser.phone);
+  if (alertPhone && userPhone && alertPhone === userPhone) {
+    return true;
+  }
+  const alertBldg = extractBuildingNum(alert.requesterBuilding ?? alert.buildingNo);
+  const userBldg = extractBuildingNum(currentUser.building);
+  if (alertBldg !== null && userBldg !== null && alertBldg === userBldg) {
+    return true;
+  }
+  return false;
+}
+
+export function shouldAlertRing(
+  alert: EmergencyAlert,
+  currentUser: AlertUserIdentity | null | undefined,
+  nowMs: number = Date.now(),
+  mySentAlertIds: string[] = []
+): boolean {
+  const s = String(alert.status || '').toUpperCase().trim();
+  if (
+    s === 'DELIVERED' ||
+    s === 'FULLY_CLAIMED' ||
+    s === 'CLAIMED' ||
+    s === 'RESOLVED' ||
+    s === 'CANCELLED'
+  ) {
+    return false;
+  }
+
+  const total = getAlertTotalQty(alert);
+  const claimed = getAlertClaimedQty(alert);
+  if (total > 0 && claimed >= total) {
+    return false;
+  }
+
+  // Never ring for stale/abandoned alerts older than 2 hours
+  const createdMs = new Date(alert.triggeredAt).getTime();
+  if (!Number.isNaN(createdMs) && nowMs - createdMs > 2 * 60 * 60 * 1000) {
+    return false;
+  }
+
+  // Strict sender exclusion
+  if (currentUser && isMyOwnAlert(alert, currentUser, mySentAlertIds)) {
+    return false;
+  }
+
+  return true;
 }
 
 export function getAlertTotalQty(alert: EmergencyAlert): number {

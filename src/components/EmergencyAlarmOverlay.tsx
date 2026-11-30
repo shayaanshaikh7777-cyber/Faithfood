@@ -4,15 +4,18 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { AlertTriangle, Lock, MapPin, Mic, Truck, Volume2, VolumeX, X } from 'lucide-react';
 import { useFaithFood } from '@/context/FaithFoodContext';
-import { emergencySiren } from '@/lib/audioSiren';
+import { alarmEngine, emergencySiren } from '@/lib/alarmEngine';
 import { haversineMeters } from '@/lib/seedData';
 import {
   getActiveClaims,
   getAlertClaimedQty,
   getAlertRemainingQty,
   getAlertTotalQty,
+  getMySentAlertIds,
   isAlertDelivered,
+  isMyOwnAlert,
   isStaffInActiveWave,
+  shouldAlertRing,
 } from '@/lib/alertUtils';
 
 const STAFF_SESSION_KEY = 'ffi_staff_session_id_v1';
@@ -50,6 +53,15 @@ export function EmergencyAlarmOverlay() {
 
   const matchingAlerts = useMemo(() => {
     if (!isStaffScreen && !isAdminScreen) return [];
+    if (nowMs === 0) return [];
+    const mySentIds = getMySentAlertIds();
+    const userIdentity = currentStaff
+      ? {
+          staffId: currentStaff.id,
+          phone: currentStaff.phone,
+          building: currentStaff.assignedBuilding,
+        }
+      : null;
 
     return state.alerts
       .map((alert) => {
@@ -65,13 +77,9 @@ export function EmergencyAlarmOverlay() {
             nowMs > new Date(c.claimed_at).getTime() + c.eta_minutes * 60000
         );
 
-        // 1. SENDER EXCLUSION: Never ring on requester's own phone
+        // 1. SENDER EXCLUSION & STALE/FULFILLED GUARD
         if (isStaffScreen && currentStaff) {
-          const isRequester =
-            currentStaff.id === alert.requesterStaffId ||
-            (currentStaff.assignedBuilding !== undefined &&
-              currentStaff.assignedBuilding === (alert.requesterBuilding ?? alert.buildingNo));
-          if (isRequester) return null;
+          if (isMyOwnAlert(alert, userIdentity, mySentIds)) return null;
 
           // Check if this staff member already has an active IN_TRANSIT claim
           const myActiveClaim = activeClaims.find(
@@ -82,8 +90,10 @@ export function EmergencyAlarmOverlay() {
           // If I already claimed and it's NOT overdue, keep my siren silent
           if (myActiveClaim && !isMyClaimOverdue) return null;
 
-          // If fully claimed and my claim isn't overdue, don't ring me
-          if (remaining <= 0 && !isMyClaimOverdue) return null;
+          // Strictly block ringing for fulfilled, delivered, >2h stale, or own alerts
+          if (!isMyClaimOverdue && !shouldAlertRing(alert, userIdentity, nowMs, mySentIds)) {
+            return null;
+          }
 
           // Smart Wave Routing (0-20s top 5 nearest with stock + Central Kitchen; 20s+ all active)
           const reqBldg = state.buildings.find((b) => b.buildingNo === alert.buildingNo);
@@ -105,8 +115,10 @@ export function EmergencyAlarmOverlay() {
           return { alert, overdueClaims, isMyClaimOverdue: true, wave: 1 as const };
         }
 
-        // Admin Screen: ring for unfulfilled alerts OR any alert with an overdue claim
-        if (remaining > 0 || overdueClaims.length > 0) {
+        // Admin Screen: ring only for active/unfulfilled alerts (<2h old) OR overdue claims
+        const canRingAdmin =
+          shouldAlertRing(alert, null, nowMs, []) || overdueClaims.length > 0;
+        if (canRingAdmin && (remaining > 0 || overdueClaims.length > 0)) {
           return { alert, overdueClaims, isMyClaimOverdue: false, wave: 1 as const };
         }
         return null;
@@ -153,17 +165,17 @@ export function EmergencyAlarmOverlay() {
           topAlert.id
         );
       } else {
-        emergencySiren.stop();
+        alarmEngine.stopSiren();
       }
     } else {
-      emergencySiren.stop();
+      alarmEngine.stopSiren();
       if (dialog.open) {
         dialog.close();
       }
     }
 
     return () => {
-      emergencySiren.stop();
+      alarmEngine.stopSiren();
     };
   }, [topAlert, topItem, topClaimed, topTotal, topRemaining, sirenMuted]);
 
@@ -189,10 +201,12 @@ export function EmergencyAlarmOverlay() {
       claimedByStaff: myName,
       claimedByPhone: currentStaff?.phone,
       claimedByRole: currentStaff?.role,
+      claimedByLat: currentStaff?.lat,
+      claimedByLng: currentStaff?.lng,
       claimedQty: Math.max(1, Math.min(effectiveClaimQty, topRemaining)),
       etaMinutes,
     });
-    emergencySiren.stop();
+    alarmEngine.stopSiren();
     setSubmitting(false);
     setClaimQty(null);
     setDismissedIds((prev) => [...prev, topAlert.id]);

@@ -41,6 +41,8 @@ type ActionPayload =
       claimedByStaff: string;
       claimedByPhone?: string;
       claimedByRole?: string;
+      claimedByLat?: number;
+      claimedByLng?: number;
       claimedQty: number;
       etaMinutes: number;
     }
@@ -364,7 +366,10 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
               staff_id: action.claimedByStaffId || `BLDG-${action.claimedByBuilding}`,
               staff_name: action.claimedByStaff,
               staff_phone: action.claimedByPhone || '',
+              staff_role: action.claimedByRole || 'Staff',
               staff_building: action.claimedByBuilding,
+              staff_lat: action.claimedByLat,
+              staff_lng: action.claimedByLng,
               qty: action.claimedQty,
               eta_minutes: action.etaMinutes,
               claimed_at: claimedAt,

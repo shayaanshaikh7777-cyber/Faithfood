@@ -143,7 +143,10 @@ export interface AlertClaim {
   staff_id: string;
   staff_name: string;
   staff_phone: string;
+  staff_role?: string;
   staff_building: number;
+  staff_lat?: number;
+  staff_lng?: number;
   qty: number;
   eta_minutes: number;
   claimed_at: string;
@@ -161,6 +164,7 @@ export interface EmergencyAlert {
   buildingNo: number;
   requesterStaffId?: string;
   requesterName?: string;
+  requesterPhone?: string;
   requesterBuilding?: number;
   requesterLat?: number;
   requesterLng?: number;

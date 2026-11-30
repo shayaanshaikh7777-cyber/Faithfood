@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, Clock, Phone, RotateCcw } from 'lucide-react';
+import { AlertTriangle, Clock, MapPin, Phone, RotateCcw } from 'lucide-react';
 import { AlertClaim } from '@/types/faithfood';
 
 function formatMmSs(totalSec: number): string {
@@ -53,8 +53,10 @@ export function ClaimCountdownBadge({
           <Clock className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
         )}
         <span>
-          <strong>{claim.staff_name}</strong> (Bldg #{claim.staff_building}
-          {claim.staff_phone ? ` • ${claim.staff_phone}` : ''}) —{' '}
+          <strong>{claim.staff_name}</strong>
+          {claim.staff_role ? ` (${claim.staff_role})` : ''} • 📍 Coming from: Building #
+          {claim.staff_building}
+          {claim.staff_phone ? ` • ${claim.staff_phone}` : ''} —{' '}
           <span className="underline">
             {claim.qty} {unit}
           </span>{' '}
@@ -66,7 +68,7 @@ export function ClaimCountdownBadge({
         </span>
       </div>
 
-      <div className="flex items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
         {claim.staff_phone && (
           <a
             href={`tel:${claim.staff_phone}`}
@@ -75,7 +77,18 @@ export function ClaimCountdownBadge({
             }`}
           >
             <Phone className="h-3 w-3" />
-            Call
+            Call {claim.staff_phone}
+          </a>
+        )}
+        {claim.staff_lat !== undefined && claim.staff_lng !== undefined && (
+          <a
+            href={`https://www.google.com/maps?q=${claim.staff_lat},${claim.staff_lng}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 rounded-lg bg-[#240436] px-2.5 py-1 text-[11px] font-extrabold text-[#FBBF24]"
+          >
+            <MapPin className="h-3 w-3" />
+            View on Google Maps
           </a>
         )}
         {canRelease && claim.status === 'IN_TRANSIT' && onRelease && (
