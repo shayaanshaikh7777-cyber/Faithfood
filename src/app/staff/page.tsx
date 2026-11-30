@@ -850,6 +850,66 @@ export default function StaffFieldAppPage() {
           )}
         </div>
 
+        {/* ── 5 STAPLE QUICK-SELECT BUTTONS (always visible, independent of CMS) ── */}
+        <div className="rounded-2xl border-2 border-red-300 bg-red-50 p-3">
+          <p className="mb-2 text-[11px] font-extrabold uppercase text-red-800">
+            🚨 Jaldi 1-Tap Select — Common Shortages:
+          </p>
+          <div className="grid grid-cols-1 gap-2">
+            {(
+              [
+                { name: 'Veg Sabji', unit: 'trays', increments: [1, 2, 5, 10] },
+                { name: 'Non-Veg Sabji', unit: 'trays', increments: [1, 2, 5, 10] },
+                { name: 'Rumali Roti', unit: 'pcs', increments: [25, 50, 100, 200] },
+                { name: 'Rice (Chawal)', unit: 'trays', increments: [1, 2, 5, 10] },
+                { name: 'Dal (Daal)', unit: 'trays', increments: [1, 2, 5, 10] },
+              ] as { name: string; unit: string; increments: number[] }[]
+            ).map(({ name, unit, increments }) => {
+              const cur = selectedItems[name]?.qty || 0;
+              return (
+                <div
+                  key={name}
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 p-2.5 transition ${
+                    cur > 0
+                      ? 'border-red-500 bg-red-100'
+                      : 'border-red-200 bg-white'
+                  }`}
+                >
+                  <span className="min-w-[90px] text-xs font-extrabold text-[#240436]">
+                    {name}
+                    {cur > 0 && (
+                      <span className="ml-1 text-red-700">
+                        ({cur} {unit})
+                      </span>
+                    )}
+                  </span>
+                  <div className="flex flex-wrap gap-1">
+                    {increments.map((inc) => (
+                      <button
+                        key={inc}
+                        type="button"
+                        onClick={() => adjustItemQty(name, inc, unit)}
+                        className="rounded-lg bg-red-600 px-2.5 py-1.5 text-[11px] font-extrabold text-white hover:bg-red-700"
+                      >
+                        +{inc}
+                      </button>
+                    ))}
+                    {cur > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => adjustItemQty(name, -cur, unit)}
+                        className="rounded-lg bg-slate-200 px-2 py-1.5 text-[11px] font-bold text-slate-700"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Dynamic Auto-Loaded CMS Menu Dishes for Selected Day + Meal */}
         <div className="space-y-2">
           <p className="text-[11px] font-extrabold uppercase text-[#531274]">

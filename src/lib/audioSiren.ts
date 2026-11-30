@@ -154,6 +154,12 @@ class SirenGenerator {
       osc1.start();
       osc2.start();
 
+      // Assign refs BEFORE the interval so the closure sees them immediately
+      this.osc1 = osc1;
+      this.osc2 = osc2;
+      this.gain = gain;
+      this.isPlaying = true;
+
       let high = true;
       this.intervalId = setInterval(() => {
         if (!this.ctx || !this.osc1 || !this.osc2) return;
@@ -170,11 +176,6 @@ class SirenGenerator {
           navigator.vibrate(pattern);
         }, 2400);
       }
-
-      this.osc1 = osc1;
-      this.osc2 = osc2;
-      this.gain = gain;
-      this.isPlaying = true;
     } catch {
       // Browser autoplay policy may block audio before first user gesture
     }
