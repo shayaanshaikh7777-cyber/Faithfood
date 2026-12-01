@@ -46,7 +46,11 @@ import {
   saveMySentAlertId,
 } from '@/lib/alertUtils';
 import { getEffectiveHajjMode, isBuildingAwayToday } from '@/lib/analyticsUtils';
-import { computeRoleEtaMinutes, getGoogleMapsNavUrl } from '@/lib/gpsUtils';
+import {
+  formatDistanceLabel,
+  formatDistanceWithEta,
+  getGoogleMapsNavUrl,
+} from '@/lib/gpsUtils';
 import { AlertUrgency, DayOfWeek, EmergencyAlert, LeftoverReason, MealType, ShortageItemEntry, StaffMember } from '@/types/faithfood';
 
 const STAFF_SESSION_KEY = 'ffi_staff_session_id_v1';
@@ -1257,7 +1261,8 @@ export default function StaffFieldAppPage() {
                     {!isMyBuildingRequest && distMeters !== null && (
                       <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-extrabold text-emerald-900">
                         <MapPin className="h-2.5 w-2.5" />
-                        {distMeters}m away {distMeters <= 300 ? '• Nearest Active' : ''}
+                        {formatDistanceLabel(distMeters)}
+                        {distMeters <= 300 ? ' • Nearest Active' : ''}
                       </span>
                     )}
                   </div>
@@ -1294,15 +1299,7 @@ export default function StaffFieldAppPage() {
                     className="mt-2 inline-flex items-center gap-1.5 rounded-xl bg-[#F4EFE6] px-3 py-1.5 text-xs font-extrabold text-[#240436] hover:bg-[#FBBF24]"
                   >
                     <Navigation className="h-3.5 w-3.5 text-[#D97706]" />
-                    Open Google Maps Navigation (
-                    {distMeters !== null
-                      ? `~${computeRoleEtaMinutes(distMeters, loggedInStaff.role)} min ${
-                          loggedInStaff.role === 'Building Supervisor' ? 'walk' : 'drive'
-                        }`
-                      : loggedInStaff.role === 'Building Supervisor'
-                      ? 'Walk'
-                      : 'Drive'}
-                    )
+                    Open Google Maps Navigation ({formatDistanceWithEta(distMeters, loggedInStaff.role)})
                   </a>
                 )}
 

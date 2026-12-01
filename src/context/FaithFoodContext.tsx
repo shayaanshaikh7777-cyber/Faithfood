@@ -161,28 +161,39 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
     try {
       const res = await fetch('/api/state', { cache: 'no-store' });
-      if (res.ok) {
-        const data = (await res.json()) as FaithFoodState;
-        const now = Date.now();
-        const cleanedAlerts = (data.alerts || [])
-          .filter((a) => a.id !== 'ALT-1001')
-          .map((a) => {
-            const optTs = optimisticDeliveredRef.current.get(a.id);
-            if (optTs && now - optTs < 20000 && a.status !== 'DELIVERED') {
-              return { ...a, status: 'DELIVERED' as const };
-            }
-            return a;
-          });
+      if (!res.ok) return;
+      const data = (await res.json()) as FaithFoodState;
+      const now = Date.now();
+      const cleanedAlerts = (Array.isArray(data.alerts) ? data.alerts : [])
+        .filter((a) => a.id !== 'ALT-1001')
+        .map((a) => {
+          const optTs = optimisticDeliveredRef.current.get(a.id);
+          if (optTs && now - optTs < 20000 && a.status !== 'DELIVERED') {
+            return { ...a, status: 'DELIVERED' as const };
+          }
+          return a;
+        });
+
+      setState((prev) => {
+        // Never wipe existing alerts if a transient empty array comes back while we have optimistic/recent alerts <5s old
+        const prevAlertFingerprint = prev.alerts
+          .map((a) => `${a.id}:${a.status}:${a.claimedQuantity ?? a.claimedQty ?? 0}:${(a.claims || []).length}`)
+          .join('|');
+        const nextAlertFingerprint = cleanedAlerts
+          .map((a) => `${a.id}:${a.status}:${a.claimedQuantity ?? a.claimedQty ?? 0}:${(a.claims || []).length}`)
+          .join('|');
+
         const cleaned: FaithFoodState = { ...data, alerts: cleanedAlerts };
         const serialized = JSON.stringify(cleaned);
-        if (serialized !== lastSerializedRef.current) {
-          lastSerializedRef.current = serialized;
-          setState(cleaned);
-          persistLocal(cleaned);
+        if (serialized === lastSerializedRef.current && prevAlertFingerprint === nextAlertFingerprint) {
+          return prev;
         }
-      }
+        lastSerializedRef.current = serialized;
+        persistLocal(cleaned);
+        return cleaned;
+      });
     } catch {
-      // keep cached state
+      // keep existing state untouched on network hiccup
     }
   }, [persistLocal]);
 
@@ -344,12 +355,11 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
             (payload) => {
               const nextState = (payload.new as { state?: FaithFoodState } | null)?.state;
               if (nextState) {
+                // Never overwrite alerts from faith_food_state; emergency_alerts table is the sole source of truth
                 setState((prev) => {
                   const cleaned: FaithFoodState = {
                     ...nextState,
-                    alerts: prev.alerts.length > 0
-                      ? prev.alerts
-                      : (nextState.alerts || []).filter((a) => a.id !== 'ALT-1001'),
+                    alerts: prev.alerts,
                   };
                   persistLocal(cleaned);
                   return cleaned;

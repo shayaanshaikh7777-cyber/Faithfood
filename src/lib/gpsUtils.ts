@@ -8,6 +8,26 @@ export function computeRoleEtaMinutes(distanceMeters: number, role: StaffRole): 
   return Math.max(1, Math.round(distanceMeters / metersPerMin));
 }
 
+export function formatDistanceLabel(distanceMeters: number | null): string {
+  if (distanceMeters === null || !Number.isFinite(distanceMeters) || distanceMeters > 50000) {
+    return '📍 Live GPS Active';
+  }
+  if (distanceMeters < 1000) {
+    return `${Math.round(distanceMeters)}m away`;
+  }
+  return `${(distanceMeters / 1000).toFixed(1)} km away`;
+}
+
+export function formatDistanceWithEta(distanceMeters: number | null, role: StaffRole): string {
+  if (distanceMeters === null || !Number.isFinite(distanceMeters) || distanceMeters > 50000) {
+    return '📍 Live GPS Active';
+  }
+  const distStr = formatDistanceLabel(distanceMeters);
+  const eta = computeRoleEtaMinutes(distanceMeters, role);
+  const mode = role === 'Building Supervisor' ? 'walk' : 'drive';
+  return `${distStr} • ~${eta} min ${mode}`;
+}
+
 export function getGoogleMapsNavUrl(lat: number, lng: number, role: StaffRole): string {
   const mode = role === 'Building Supervisor' ? 'walking' : 'driving';
   return `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=${mode}`;

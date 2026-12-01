@@ -5,6 +5,7 @@ import { usePathname } from 'next/navigation';
 import { AlertTriangle, Lock, MapPin, Mic, Truck, VolumeX, X } from 'lucide-react';
 import { useFaithFood } from '@/context/FaithFoodContext';
 import { alarmEngine, emergencySiren } from '@/lib/alarmEngine';
+import { formatDistanceLabel } from '@/lib/gpsUtils';
 import { haversineMeters } from '@/lib/seedData';
 import {
   getActiveClaims,
@@ -14,7 +15,6 @@ import {
   getMySentAlertIds,
   isAlertDelivered,
   isMyOwnAlert,
-  isStaffInActiveWave,
   shouldAlertRing,
 } from '@/lib/alertUtils';
 
@@ -128,24 +128,8 @@ export function EmergencyAlarmOverlay() {
             return null;
           }
 
-          // Smart Wave Routing (0-20s top 5 nearest with stock + Central Kitchen; 20s+ all active)
-          const reqBldg = state.buildings.find((b) => b.buildingNo === alert.buildingNo);
-          const tLat = alert.requesterLat ?? reqBldg?.lat;
-          const tLng = alert.requesterLng ?? reqBldg?.lng;
-          if (!isMyClaimOverdue && nowMs > 0) {
-            const waveInfo = isStaffInActiveWave(
-              currentStaff,
-              alert,
-              state.staff,
-              state.inventory,
-              tLat,
-              tLng,
-              nowMs
-            );
-            if (!waveInfo.eligible) return null;
-            return { alert, overdueClaims, isMyClaimOverdue, wave: waveInfo.wave };
-          }
-          return { alert, overdueClaims, isMyClaimOverdue: true, wave: 1 as const };
+          // Instant 30-Building Broadcast: notify ALL non-sender staff immediately (<1s), no Wave-1/Wave-2 delay
+          return { alert, overdueClaims, isMyClaimOverdue, wave: 1 as const };
         }
 
         // Admin Screen: ring only for active/unfulfilled alerts (<2h old) OR overdue claims
@@ -157,10 +141,12 @@ export function EmergencyAlarmOverlay() {
         return null;
       })
       .filter((item): item is NonNullable<typeof item> => item !== null);
-  }, [state.alerts, state.buildings, state.staff, state.inventory, dismissedIds, isStaffScreen, isAdminScreen, currentStaff, nowMs]);
+  }, [state.alerts, dismissedIds, isStaffScreen, isAdminScreen, currentStaff, nowMs]);
 
   const topItem = matchingAlerts[0] || null;
   const topAlert = topItem?.alert || null;
+  const topAlertId = topAlert?.id ?? null;
+  const isTopOverdue = (topItem?.overdueClaims.length ?? 0) > 0;
   const topTotal = topAlert ? getAlertTotalQty(topAlert) : 0;
   const topClaimed = topAlert ? getAlertClaimedQty(topAlert) : 0;
   const topRemaining = topAlert ? getAlertRemainingQty(topAlert) : 0;
@@ -179,7 +165,7 @@ export function EmergencyAlarmOverlay() {
     const dialog = dialogRef.current;
     if (!dialog) return;
 
-    if (topAlert) {
+    if (topAlertId && topAlert) {
       if (!dialog.open) {
         try {
           dialog.showModal();
@@ -189,9 +175,8 @@ export function EmergencyAlarmOverlay() {
       }
       if (!sirenMuted) {
         emergencySiren.start();
-        const isOverdue = (topItem?.overdueClaims.length ?? 0) > 0;
         emergencySiren.notifyEmergency(
-          isOverdue
+          isTopOverdue
             ? `OVERDUE ETA: Building ${topAlert.buildingNo} (${topAlert.itemName})`
             : `NEEDED: ${topAlert.itemName} • Building ${topAlert.buildingNo}`,
           `${topClaimed}/${topTotal} Claimed • ${topRemaining} ${topAlert.unit} still needed`,
@@ -210,7 +195,7 @@ export function EmergencyAlarmOverlay() {
     return () => {
       alarmEngine.stopSiren();
     };
-  }, [topAlert, topItem, topClaimed, topTotal, topRemaining, sirenMuted]);
+  }, [topAlertId, isTopOverdue, topClaimed, topTotal, topRemaining, sirenMuted]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleAcknowledgeDismiss = () => {
     if (!topAlert) return;
@@ -257,18 +242,16 @@ export function EmergencyAlarmOverlay() {
       className="m-auto w-[94vw] max-w-xl rounded-3xl border-4 border-red-600 bg-white p-0 text-slate-900 shadow-2xl"
     >
       {topAlert && (
-        <div className="overflow-hidden rounded-[20px]">
+        <div key={topAlert.id} className="overflow-hidden rounded-[20px]">
           <div className="emergency-pulse flex items-center justify-between bg-gradient-to-r from-red-700 via-red-600 to-[#F39C12] px-5 py-4 text-white">
             <div className="flex items-center gap-3">
               <AlertTriangle className="h-7 w-7 animate-bounce text-[#FBBF24]" />
               <div>
                 <p className="text-[11px] font-extrabold uppercase tracking-wider text-amber-100">
-                  {topItem && topItem.overdueClaims.length > 0
+                  {isTopOverdue
                     ? '⚠️ OVERDUE SUPPLIER ALARM • '
                     : `${topAlert.urgency || 'Critical'} Priority • `}
-                  {distanceToAlert !== null
-                    ? `${distanceToAlert}m away • ${topItem?.wave === 1 ? 'Wave 1 Nearest Active' : 'Wave 2 All-Staff Broadcast'}`
-                    : '30-Building Broadcast'}
+                  {formatDistanceLabel(distanceToAlert)} • Instant 30-Building Broadcast
                 </p>
                 <h1 id="emergency-alarm-title" className="font-heading text-lg font-extrabold">
                   SHORTAGE AT BUILDING #{topAlert.buildingNo}
