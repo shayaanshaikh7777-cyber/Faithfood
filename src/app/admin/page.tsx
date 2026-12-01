@@ -8,7 +8,6 @@ import {
   ArrowUp,
   Calculator,
   CheckCircle2,
-  Clock,
   Download,
   Eye,
   EyeOff,
@@ -19,7 +18,6 @@ import {
   LogOut,
   MapPin,
   MessageCircle,
-  Mic,
   Moon,
   Package,
   PackageCheck,
@@ -41,23 +39,15 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { AdminLiveGpsMap } from '@/components/AdminLiveGpsMap';
-import { ClaimCountdownBadge } from '@/components/ClaimCountdownBadge';
 import { SupervisorQrCards } from '@/components/SupervisorQrCards';
-import {
-  getActiveClaims,
-  getAlertClaimedQty,
-  getAlertRemainingQty,
-  getAlertTotalQty,
-  isAlertDelivered,
-  isAlertUnclaimed,
-} from '@/lib/alertUtils';
 import { useFaithFood } from '@/context/FaithFoodContext';
 import { useCmsConfig } from '@/hooks/useCmsConfig';
+import { useSimpleAlarms } from '@/hooks/useSimpleAlarms';
+import { simpleSiren } from '@/lib/simpleSiren';
 import {
   DAYS_OF_WEEK,
   DEFAULT_PAX_RATIOS,
   getCurrentMealType,
-  haversineMeters,
   MEAL_TYPES,
   QUICK_SHORTAGE_ITEMS,
 } from '@/lib/seedData';
@@ -81,7 +71,6 @@ import {
 } from '@/lib/dailyReportUtils';
 import { emergencySiren } from '@/lib/audioSiren';
 import {
-  AlertStatus,
   AlertUrgency,
   CmsConfig,
   DayOfWeek,
@@ -124,85 +113,16 @@ function parseTabFromQueryOrStorage(): AdminTab {
   return 'emergency';
 }
 
-function DeliveryCountdownTimer({
-  claimedAt,
-  etaMinutes,
-  triggeredAt,
-  deliveredAt,
-  status,
-}: {
-  claimedAt?: string;
-  etaMinutes?: number;
-  triggeredAt: string;
-  deliveredAt?: string;
-  status: AlertStatus;
-}) {
-  const [nowMs, setNowMs] = useState<number>(0);
-
-  useEffect(() => {
-    Promise.resolve().then(() => setNowMs(Date.now()));
-    const id = setInterval(() => setNowMs(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, []);
-
-  if (isAlertDelivered(status)) {
-    const endMs = deliveredAt ? new Date(deliveredAt).getTime() : nowMs;
-    const totalSec = Math.max(1, Math.round((endMs - new Date(triggeredAt).getTime()) / 1000));
-    const mins = Math.floor(totalSec / 60);
-    const secs = totalSec % 60;
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-900">
-        ✓ Delivered in {mins}m {secs}s
-      </span>
-    );
-  }
-
-  if (nowMs === 0) return <span className="text-[11px] text-slate-500">...</span>;
-
-  if (isAlertUnclaimed(status)) {
-    const elapsedSec = Math.max(0, Math.floor((nowMs - new Date(triggeredAt).getTime()) / 1000));
-    const mm = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
-    const ss = String(elapsedSec % 60).padStart(2, '0');
-    return (
-      <span
-        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${
-          elapsedSec >= 60 ? 'bg-red-700 text-white animate-pulse' : 'bg-amber-100 text-amber-900'
-        }`}
-      >
-        <Clock className="h-3 w-3" />
-        ⏱ Waiting {mm}m {ss}s
-      </span>
-    );
-  }
-
-  // Claimed / Assigned / In Transit live delivery countdown
-  const startMs = claimedAt ? new Date(claimedAt).getTime() : new Date(triggeredAt).getTime();
-  const targetMs = startMs + (etaMinutes || 5) * 60 * 1000;
-  const diffSec = Math.floor((targetMs - nowMs) / 1000);
-
-  if (diffSec >= 0) {
-    const mm = String(Math.floor(diffSec / 60)).padStart(2, '0');
-    const ss = String(diffSec % 60).padStart(2, '0');
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-950">
-        ⏱ Arriving in {mm}m {ss}s
-      </span>
-    );
-  }
-
-  const overdueSec = Math.abs(diffSec);
-  const omm = String(Math.floor(overdueSec / 60)).padStart(2, '0');
-  const oss = String(overdueSec % 60).padStart(2, '0');
-  return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-red-700 px-2.5 py-0.5 text-[10px] font-extrabold text-white animate-pulse">
-      ⚠️ Delayed by {omm}m {oss}s
-    </span>
-  );
-}
-
 export default function MasterAdminPage() {
-  const { state, dispatchAction, isOnline, pendingOfflineCount, dbError, realtimeStatus } = useFaithFood();
+  const { state, dispatchAction, isOnline, pendingOfflineCount } = useFaithFood();
   const { cms: liveCms, menu: liveMenu, isLoading: isCmsLoading, isSaving: isCmsSaving, saveCmsConfig } = useCmsConfig();
+  const {
+    alerts: simpleAlerts,
+    connectionStatus,
+    dbError: alarmDbError,
+    sendAlert,
+    markDelivered,
+  } = useSimpleAlarms();
 
   // Auth State
   const [authenticated, setAuthenticated] = useState(false);
@@ -483,9 +403,7 @@ export default function MasterAdminPage() {
     URL.revokeObjectURL(url);
   };
 
-  const unclaimedAlerts = state.alerts.filter(
-    (a) => isAlertUnclaimed(a.status) || a.status === 'PARTIALLY_CLAIMED'
-  );
+  const unclaimedAlerts = simpleAlerts.filter((a) => a.status === 'OPEN');
 
   if (!authHydrated) {
     return (
@@ -553,7 +471,7 @@ export default function MasterAdminPage() {
       id: 'emergency',
       label: 'Emergency Alarms & Dispatch',
       icon: <AlertTriangle className="h-4 w-4" />,
-      badge: state.alerts.filter((a) => isAlertUnclaimed(a.status) || a.status === 'PARTIALLY_CLAIMED').length,
+      badge: simpleAlerts.filter((a) => a.status === 'OPEN').length,
     },
     { id: 'cms', label: 'Website & Menu CMS', icon: <Settings className="h-4 w-4" /> },
     { id: 'inventory', label: 'Inventory & Wastage', icon: <FileSpreadsheet className="h-4 w-4" /> },
@@ -572,8 +490,8 @@ export default function MasterAdminPage() {
           <div className="flex items-center gap-2.5">
             <AlertTriangle className="h-6 w-6 animate-bounce text-[#FBBF24]" />
             <span className="font-heading text-xs font-extrabold uppercase tracking-wide sm:text-sm">
-              PRIORITY ALERT: {unclaimedAlerts.length} UNCLAIMED BUILDING SHORTAGE(S) — BLDG #
-              {unclaimedAlerts.map((a) => a.buildingNo).join(', #')}
+              PRIORITY ALERT: {unclaimedAlerts.length} OPEN BUILDING SHORTAGE(S) — BLDG #
+              {unclaimedAlerts.map((a) => a.building_no).join(', #')}
             </span>
           </div>
           <button
@@ -626,12 +544,12 @@ export default function MasterAdminPage() {
 
             <span
               className={`rounded-xl px-3 py-1.5 text-xs font-extrabold ${
-                realtimeStatus === 'SUBSCRIBED'
+                connectionStatus === 'LIVE'
                   ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'
                   : 'bg-amber-500/25 text-amber-200 border border-amber-400/40'
               }`}
             >
-              {realtimeStatus === 'SUBSCRIBED' ? '⚡ Live Connected' : '🔄 Reconnecting...'}
+              {connectionStatus === 'LIVE' ? '⚡ Live' : connectionStatus === 'ERROR' ? '⚠️ Reconnecting' : '🔄 Connecting...'}
             </span>
 
             <span className="rounded-xl bg-white/10 px-3 py-1.5 text-xs font-bold">
@@ -640,10 +558,10 @@ export default function MasterAdminPage() {
 
             <span
               className={`rounded-xl px-3 py-1.5 text-xs font-extrabold ${
-                dbError ? 'bg-red-600 text-white' : 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'
+                alarmDbError ? 'bg-red-600 text-white' : 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'
               }`}
             >
-              {dbError ? 'DB Error' : `DB: ${state.alerts.length} rows`}
+              {alarmDbError ? 'DB Error' : `DB: ${simpleAlerts.length} rows`}
             </span>
             <Link
               href="/staff"
@@ -1270,19 +1188,19 @@ export default function MasterAdminPage() {
                     30-Building Emergency Command Board
                   </h2>
                   <p className="text-xs text-[#531274]">
-                    2-minute auto-escalation timer • Silent-mode Web Audio siren + vibration • Admin override
+                    Sub-second Supabase Realtime Broadcast • Single source of truth (`emergency_alerts`)
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => {
-                    emergencySiren.unlock();
+                    simpleSiren.unlock();
                     setAudioUnlocked(true);
                     if (sirenTesting) {
-                      emergencySiren.stop();
+                      simpleSiren.stop();
                       setSirenTesting(false);
                     } else {
-                      emergencySiren.start();
+                      simpleSiren.start();
                       setSirenTesting(true);
                     }
                   }}
@@ -1295,10 +1213,10 @@ export default function MasterAdminPage() {
                 </button>
               </div>
 
-              {dbError && (
+              {alarmDbError && (
                 <div className="flex items-center gap-2 rounded-2xl border-2 border-red-400 bg-red-50 p-4 text-xs font-extrabold text-red-900 shadow-sm">
                   <AlertTriangle className="h-5 w-5 shrink-0 text-red-600" />
-                  <span>Supabase Database Error: {dbError}</span>
+                  <span>Supabase Database Error: {alarmDbError}</span>
                 </div>
               )}
 
@@ -1306,24 +1224,15 @@ export default function MasterAdminPage() {
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  const res = await dispatchAction({
-                    type: 'TRIGGER_ALERT',
-                    alert: {
-                      id: `ALT-${Date.now().toString().slice(-5)}`,
-                      buildingNo: alertBuilding,
-                      mealType: getCurrentMealType(),
-                      itemName: alertItem,
-                      shortageQty: alertQty,
-                      totalQuantity: alertQty,
-                      unit: alertUnit,
-                      remainingQty: alertQty,
-                      claimedQuantity: 0,
-                      claims: [],
-                      urgency: alertUrgency,
-                      status: 'UNCLAIMED',
-                      triggeredBy: `Admin Dispatch (Bldg #${alertBuilding})`,
-                      triggeredAt: new Date().toISOString(),
-                    },
+                  const res = await sendAlert({
+                    building: alertBuilding,
+                    item: alertItem,
+                    qty: alertQty,
+                    unit: alertUnit,
+                    mealType: getCurrentMealType(),
+                    requesterId: 'ADMIN',
+                    requesterName: `Admin Dispatch (Bldg #${alertBuilding})`,
+                    requesterPhone: '',
                   });
                   if (res.ok) {
                     showToast(`Emergency Alarm broadcasted for Building #${alertBuilding}`);
@@ -1394,36 +1303,17 @@ export default function MasterAdminPage() {
 
               {/* Live Request Counters & Status Filters */}
               {(() => {
-                const totalCount = state.alerts.length;
-                const unclaimedCount = state.alerts.filter(
-                  (a) => isAlertUnclaimed(a.status) || a.status === 'PARTIALLY_CLAIMED'
-                ).length;
-                const claimedCount = state.alerts.filter(
-                  (a) =>
-                    a.status === 'PARTIALLY_CLAIMED' ||
-                    a.status === 'FULLY_CLAIMED' ||
-                    a.status === 'Claimed' ||
-                    a.status === 'Assigned' ||
-                    a.status === 'In Transit'
-                ).length;
-                const deliveredCount = state.alerts.filter((a) => isAlertDelivered(a.status)).length;
+                const totalCount = simpleAlerts.length;
+                const openCount = simpleAlerts.filter((a) => a.status === 'OPEN').length;
+                const acceptedCount = simpleAlerts.filter((a) => a.status === 'ACCEPTED').length;
+                const deliveredCount = simpleAlerts.filter((a) => a.status === 'DELIVERED').length;
 
-                const sortedAlerts = [...state.alerts]
-                  .sort((a, b) => new Date(b.triggeredAt).getTime() - new Date(a.triggeredAt).getTime())
-                  .filter((a) => {
-                    if (alertStatusFilter === 'UNCLAIMED')
-                      return isAlertUnclaimed(a.status) || a.status === 'PARTIALLY_CLAIMED';
-                    if (alertStatusFilter === 'CLAIMED')
-                      return (
-                        a.status === 'PARTIALLY_CLAIMED' ||
-                        a.status === 'FULLY_CLAIMED' ||
-                        a.status === 'Claimed' ||
-                        a.status === 'Assigned' ||
-                        a.status === 'In Transit'
-                      );
-                    if (alertStatusFilter === 'DELIVERED') return isAlertDelivered(a.status);
-                    return true;
-                  });
+                const filteredAlerts = simpleAlerts.filter((a) => {
+                  if (alertStatusFilter === 'UNCLAIMED') return a.status === 'OPEN';
+                  if (alertStatusFilter === 'CLAIMED') return a.status === 'ACCEPTED';
+                  if (alertStatusFilter === 'DELIVERED') return a.status === 'DELIVERED';
+                  return true;
+                });
 
                 return (
                   <>
@@ -1435,7 +1325,7 @@ export default function MasterAdminPage() {
                           alertStatusFilter === 'ALL' ? 'ring-2 ring-[#240436]' : ''
                         }`}
                       >
-                        <p className="text-[11px] font-bold text-[#531274]">All History ({totalCount})</p>
+                        <p className="text-[11px] font-bold text-[#531274]">Total History</p>
                         <p className="font-serif-display text-2xl font-extrabold text-[#240436]">
                           {totalCount}
                         </p>
@@ -1447,9 +1337,9 @@ export default function MasterAdminPage() {
                           alertStatusFilter === 'UNCLAIMED' ? 'ring-2 ring-red-600' : ''
                         }`}
                       >
-                        <p className="text-[11px] font-bold text-red-700">Active / Ringing</p>
+                        <p className="text-[11px] font-bold text-red-700">Open / Ringing</p>
                         <p className="font-serif-display text-2xl font-extrabold text-red-700">
-                          {unclaimedCount}
+                          {openCount}
                         </p>
                       </button>
                       <button
@@ -1459,9 +1349,9 @@ export default function MasterAdminPage() {
                           alertStatusFilter === 'CLAIMED' ? 'ring-2 ring-[#F39C12]' : ''
                         }`}
                       >
-                        <p className="text-[11px] font-bold text-amber-900">In-Transit</p>
+                        <p className="text-[11px] font-bold text-amber-900">Accepted / In-Transit</p>
                         <p className="font-serif-display text-2xl font-extrabold text-amber-900">
-                          {claimedCount}
+                          {acceptedCount}
                         </p>
                       </button>
                       <button
@@ -1471,190 +1361,121 @@ export default function MasterAdminPage() {
                           alertStatusFilter === 'DELIVERED' ? 'ring-2 ring-emerald-600' : ''
                         }`}
                       >
-                        <p className="text-[11px] font-bold text-emerald-800">Delivered / Completed</p>
+                        <p className="text-[11px] font-bold text-emerald-800">Delivered</p>
                         <p className="font-serif-display text-2xl font-extrabold text-emerald-800">
                           {deliveredCount}
                         </p>
                       </button>
                     </div>
 
-                    {/* Alerts List with Partial Claims, Live 1s Countdowns, Voice Notes & Admin Override */}
                     <div className="space-y-3">
-                      {sortedAlerts.map((alert) => {
-                        const totalQty = getAlertTotalQty(alert);
-                        const claimedQty = getAlertClaimedQty(alert);
-                        const remainingQty = getAlertRemainingQty(alert);
-                        const activeClaims = getActiveClaims(alert);
-                        const delivered = isAlertDelivered(alert.status);
-                        const unclaimed = isAlertUnclaimed(alert.status);
-
-                        return (
-                        <div
-                          key={alert.id}
-                          className={`glass-card rounded-2xl border-l-4 p-4 ${
-                            unclaimed || alert.status === 'PARTIALLY_CLAIMED'
-                              ? 'border-l-red-600 bg-red-50/40'
-                              : delivered
-                              ? 'border-l-emerald-600'
-                              : 'border-l-[#F39C12]'
-                          }`}
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="rounded-lg bg-[#240436] px-2.5 py-1 text-xs font-extrabold text-[#FBBF24]">
-                                Building #{String(alert.buildingNo).padStart(2, '0')}
-                              </span>
-                              <span className="inline-flex items-center gap-1 rounded-full bg-[#F4EFE6] px-2 py-0.5 text-[10px] font-extrabold text-[#240436]">
-                                <Lock className="h-2.5 w-2.5" />
-                                LOCKED
-                              </span>
-                              <span
-                                className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${
-                                  unclaimed
-                                    ? 'bg-red-600 text-white'
-                                    : delivered
-                                    ? 'bg-emerald-100 text-emerald-900'
-                                    : 'bg-amber-200 text-amber-950'
-                                }`}
-                              >
-                                {unclaimed
-                                  ? '🔴 UNCLAIMED'
-                                  : delivered
-                                  ? '🟢 DELIVERED'
-                                  : `🟡 ${alert.status.toUpperCase()}`}
-                              </span>
-                              <span className="text-[11px] font-semibold text-[#531274]">
-                                By: {alert.requesterName || alert.triggeredBy || 'Supervisor'} •{' '}
-                                {new Date(alert.triggeredAt).toLocaleTimeString([], {
-                                  hour: '2-digit',
-                                  minute: '2-digit',
-                                })}
-                              </span>
-                            </div>
-                            <DeliveryCountdownTimer
-                              claimedAt={alert.claimedAt}
-                              etaMinutes={alert.etaMinutes}
-                              triggeredAt={alert.triggeredAt}
-                              deliveredAt={alert.deliveredAt}
-                              status={alert.status}
-                            />
-                          </div>
-
-                          <div className="mt-2 rounded-xl bg-[#240436] px-3 py-2.5 text-[#FBBF24]">
-                            <p className="text-sm font-extrabold">
-                              URGENT: {alert.itemName} — Building {alert.buildingNo} (
-                              {alert.dayOfWeek || 'Today'} {alert.mealType})
-                            </p>
-                            <p className="mt-0.5 text-xs font-bold text-amber-200">
-                              {claimedQty} / {totalQty} Claimed • {remainingQty} {alert.unit} Still Needed
-                            </p>
-                            {alert.voiceNoteData && (
-                              <div className="mt-2 rounded-lg bg-white/10 p-2">
-                                <p className="mb-1 flex items-center gap-1 text-[10px] font-bold text-[#FBBF24]">
-                                  <Mic className="h-3 w-3" />
-                                  Supervisor 5s Urgent Voice Note:
-                                </p>
-                                <audio controls src={alert.voiceNoteData} className="h-8 w-full" />
+                      {filteredAlerts.length === 0 ? (
+                        <div className="glass-card rounded-2xl p-6 text-center text-xs font-bold text-[#531274]">
+                          No emergency alerts in this category yet.
+                        </div>
+                      ) : (
+                        filteredAlerts.map((alert) => {
+                          const supplier = alert.claims[0];
+                          const isDelivered = alert.status === 'DELIVERED';
+                          const isOpen = alert.status === 'OPEN';
+                          return (
+                            <div
+                              key={alert.id}
+                              className={`glass-card rounded-2xl border-l-4 p-4 ${
+                                isOpen
+                                  ? 'border-l-red-600 bg-red-50/40'
+                                  : isDelivered
+                                  ? 'border-l-emerald-600'
+                                  : 'border-l-[#F39C12]'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="rounded-lg bg-[#240436] px-2.5 py-1 text-xs font-extrabold text-[#FBBF24]">
+                                    Building #{String(alert.building_no).padStart(2, '0')}
+                                  </span>
+                                  <span
+                                    className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${
+                                      isOpen
+                                        ? 'bg-red-600 text-white'
+                                        : isDelivered
+                                        ? 'bg-emerald-100 text-emerald-900'
+                                        : 'bg-amber-200 text-amber-950'
+                                    }`}
+                                  >
+                                    {isOpen ? '🔴 OPEN' : isDelivered ? '🟢 DELIVERED' : '🟡 ACCEPTED'}
+                                  </span>
+                                  <span className="text-[11px] font-semibold text-[#531274]">
+                                    By: {alert.requester_name} •{' '}
+                                    {new Date(alert.created_at).toLocaleTimeString([], {
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    })}
+                                  </span>
+                                </div>
+                                {alert.requester_phone && (
+                                  <a
+                                    href={`tel:${alert.requester_phone}`}
+                                    className="rounded-lg bg-[#240436] px-2.5 py-1 text-[11px] font-extrabold text-[#FBBF24]"
+                                  >
+                                    📞 Call Requester ({alert.requester_phone})
+                                  </a>
+                                )}
                               </div>
-                            )}
-                          </div>
 
-                          {/* Active Claims with 1s Countdown, Overdue Alarm Style, Call & Force Release */}
-                          {activeClaims.map((claim) => (
-                            <ClaimCountdownBadge
-                              key={claim.claim_id}
-                              claim={claim}
-                              unit={alert.unit}
-                              canRelease={!delivered}
-                              onRelease={(claimId) => {
-                                dispatchAction({
-                                  type: 'RELEASE_CLAIM',
-                                  alertId: alert.id,
-                                  claimId,
-                                });
-                                showToast(`Released claim by ${claim.staff_name} — re-ringing nearby staff!`);
-                              }}
-                            />
-                          ))}
+                              <div className="mt-2 rounded-xl bg-[#240436] px-3 py-2.5 text-[#FBBF24]">
+                                <p className="text-sm font-extrabold">
+                                  {alert.total_quantity} {alert.unit} {alert.item_name} — Building #{alert.building_no} ({alert.meal_type})
+                                </p>
+                              </div>
 
-                          {alert.assignedStaffName && (
-                            <p className="mt-1.5 text-xs font-bold text-[#3B0A54]">
-                              Admin Appointed: {alert.assignedStaffName}
-                            </p>
-                          )}
+                              {supplier && (
+                                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-300 bg-emerald-50 p-3 text-xs font-bold text-[#240436]">
+                                  <div>
+                                    <p className="font-extrabold">
+                                      🚚 Supplier: {supplier.staff_name} (Building #{supplier.staff_building})
+                                    </p>
+                                    <p className="text-[11px] text-emerald-800">
+                                      ETA: {supplier.eta_minutes} min
+                                    </p>
+                                  </div>
+                                  {supplier.staff_phone && (
+                                    <a
+                                      href={`tel:${supplier.staff_phone}`}
+                                      className="rounded-xl bg-emerald-600 px-3 py-1.5 text-[11px] font-extrabold text-white"
+                                    >
+                                      📞 Call Supplier ({supplier.staff_phone})
+                                    </a>
+                                  )}
+                                </div>
+                              )}
 
-                    <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[#E8DEC8] pt-3">
-                      <select
-                        aria-label="Admin Override Appoint or Reassign Staff"
-                        value={alert.assignedStaffId || ''}
-                        onChange={(e) => {
-                          const st = state.staff.find((s) => s.id === e.target.value);
-                          if (st) {
-                            dispatchAction({
-                              type: 'ASSIGN_ALERT',
-                              alertId: alert.id,
-                              staffId: st.id,
-                              staffName: st.name,
-                            });
-                            showToast(`Appointed ${st.name} to Building #${alert.buildingNo}`);
-                          }
-                        }}
-                        className="rounded-xl border border-[#E8DEC8] bg-white px-3 py-1.5 text-xs font-bold"
-                      >
-                        <option value="">Manual Appoint (Nearest Active &amp; Free First)...</option>
-                        {(() => {
-                          const reqBldg = state.buildings.find((b) => b.buildingNo === alert.buildingNo);
-                          const reqLat = alert.requesterLat ?? reqBldg?.lat;
-                          const reqLng = alert.requesterLng ?? reqBldg?.lng;
-                          return [...state.staff]
-                            .map((s) => ({
-                              ...s,
-                              dist:
-                                reqLat !== undefined && reqLng !== undefined
-                                  ? haversineMeters(s.lat, s.lng, reqLat, reqLng)
-                                  : 0,
-                            }))
-                            .sort((a, b) => {
-                              if (a.active !== b.active) return a.active ? -1 : 1;
-                              const aFree = a.status === 'Available';
-                              const bFree = b.status === 'Available';
-                              if (aFree !== bFree) return aFree ? -1 : 1;
-                              return a.dist - b.dist;
-                            })
-                            .map((s) => (
-                              <option key={s.id} value={s.id}>
-                                {s.name} ({s.dist}m • {s.status} • {s.active ? 'Active' : 'Inactive'})
-                              </option>
-                            ));
-                        })()}
-                      </select>
-
-                      <div className="ml-auto flex gap-1.5">
-                        {!delivered && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              emergencySiren.stop();
-                              dispatchAction({
-                                type: 'UPDATE_ALERT_STATUS',
-                                alertId: alert.id,
-                                status: 'DELIVERED',
-                              });
-                              showToast(`Alert ${alert.id} marked DELIVERED & inventory synced!`);
-                            }}
-                            className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-extrabold text-white hover:bg-emerald-700"
-                          >
-                            <CheckCircle2 className="h-3.5 w-3.5" />
-                            ✓ Confirm Delivered &amp; Sync Stock
-                          </button>
-                        )}
-                      </div>
+                              {!isDelivered && (
+                                <div className="mt-3 flex justify-end border-t border-[#E8DEC8] pt-3">
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      simpleSiren.stop();
+                                      const res = await markDelivered(alert.id);
+                                      if (res.ok) {
+                                        showToast(`Alert ${alert.id} marked DELIVERED!`);
+                                      } else {
+                                        showToast(`DB Error: ${res.error || 'Failed to mark delivered'}`);
+                                      }
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-extrabold text-white hover:bg-emerald-700"
+                                  >
+                                    <CheckCircle2 className="h-3.5 w-3.5" />
+                                    Mark Delivered
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })
+                      )}
                     </div>
-                    </div>
-                        );
-                      })}
-                </div>
-              </>
+                  </>
                 );
               })()}
             </div>
