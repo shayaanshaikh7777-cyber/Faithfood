@@ -56,7 +56,7 @@ import { AlertUrgency, DayOfWeek, EmergencyAlert, LeftoverReason, MealType, Shor
 const STAFF_SESSION_KEY = 'ffi_staff_session_id_v1';
 
 export default function StaffFieldAppPage() {
-  const { state, dispatchAction, isOnline, pendingOfflineCount, dbError } = useFaithFood();
+  const { state, dispatchAction, isOnline, pendingOfflineCount, dbError, realtimeStatus } = useFaithFood();
 
   // Auth State
   const [loggedInStaff, setLoggedInStaff] = useState<StaffMember | null>(null);
@@ -688,6 +688,16 @@ export default function StaffFieldAppPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                realtimeStatus === 'SUBSCRIBED'
+                  ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'
+                  : 'bg-amber-500/25 text-amber-200 border border-amber-400/40'
+              }`}
+            >
+              {realtimeStatus === 'SUBSCRIBED' ? '⚡ Live Connected' : '🔄 Reconnecting...'}
+            </span>
+
             {/* Network Status Pill */}
             <span
               className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-extrabold ${

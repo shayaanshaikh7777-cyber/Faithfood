@@ -10,6 +10,7 @@ import {
   sortQueueByPriority,
 } from '@/lib/offlineQueue';
 import { getSupabaseClient, mapSupabaseAlertRow } from '@/lib/supabase';
+import type { RealtimeChannel } from '@supabase/supabase-js';
 import {
   AlertStatus,
   CmsConfig,
@@ -125,6 +126,7 @@ interface FaithFoodContextValue {
   isSyncing: boolean;
   lastSyncNotice: string | null;
   dbError: string | null;
+  realtimeStatus: 'SUBSCRIBED' | 'CONNECTING' | 'RECONNECTING';
   dispatchAction: (action: ActionPayload) => Promise<{ ok: boolean; error?: string; offlineQueued?: boolean }>;
   syncOfflineQueueNow: () => Promise<void>;
   refreshState: () => Promise<void>;
@@ -141,8 +143,10 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [lastSyncNotice, setLastSyncNotice] = useState<string | null>(null);
   const [dbError, setDbError] = useState<string | null>(null);
+  const [realtimeStatus, setRealtimeStatus] = useState<'SUBSCRIBED' | 'CONNECTING' | 'RECONNECTING'>('CONNECTING');
   const [staleOfflineAlerts, setStaleOfflineAlerts] = useState<Array<OfflineQueueItem & { ageMins: number }>>([]);
   const channelRef = useRef<BroadcastChannel | null>(null);
+  const instantChannelRef = useRef<RealtimeChannel | null>(null);
   const simulatedOfflineRef = useRef<boolean>(false);
   const optimisticDeliveredRef = useRef<Map<string, number>>(new Map());
   const lastSerializedRef = useRef<string>('');
@@ -338,10 +342,19 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener('offline', handleOffline);
 
     const pollId = setInterval(() => {
-      if (navigator.onLine) {
+      if (navigator.onLine && document.visibilityState === 'visible') {
         refreshState();
       }
-    }, 4000);
+    }, 2500);
+
+    // Instant wake-up on mobile screen resume / tab focus
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        refreshState();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
 
     // 15-second background connectivity heartbeat to auto-flush IndexedDB outbox
     const heartbeatId = setInterval(() => {
@@ -350,78 +363,122 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
       }
     }, 15000);
 
-    // Optional Supabase Realtime Subscription (faith_food_state + emergency_alerts)
+    const mergeSingleAlertIntoState = (incoming: EmergencyAlert) => {
+      if (!incoming || !incoming.id || incoming.id === 'ALT-1001') return;
+      const normalized: EmergencyAlert = {
+        ...incoming,
+        claims: Array.isArray(incoming.claims) ? incoming.claims : [],
+      };
+      const optTs = optimisticDeliveredRef.current.get(normalized.id);
+      if (optTs && Date.now() - optTs < 20000 && normalized.status !== 'DELIVERED') {
+        normalized.status = 'DELIVERED';
+      }
+      setState((prev) => {
+        const filtered = prev.alerts.filter((a) => a.id !== normalized.id);
+        const nextAlerts = [normalized, ...filtered].sort(
+          (a, b) => new Date(b.triggeredAt).getTime() - new Date(a.triggeredAt).getTime()
+        );
+        const next = { ...prev, alerts: nextAlerts };
+        lastSerializedRef.current = JSON.stringify(next);
+        persistLocal(next);
+        return next;
+      });
+    };
+
+    // Single Shared Supabase Realtime Channel: Instant <150ms Broadcast + Postgres Backup
     const supabase = getSupabaseClient();
-    const realtimeChannel = supabase
-      ? supabase
-          .channel('faith-food-global-realtime')
-          .on(
-            'postgres_changes',
-            { event: '*', schema: 'public', table: 'faith_food_state', filter: 'id=eq.global' },
-            (payload) => {
-              const nextState = (payload.new as { state?: FaithFoodState } | null)?.state;
-              if (nextState) {
-                // Never overwrite alerts from faith_food_state; emergency_alerts table is the sole source of truth
-                setState((prev) => {
-                  const cleaned: FaithFoodState = {
-                    ...nextState,
-                    alerts: prev.alerts,
-                  };
-                  persistLocal(cleaned);
-                  return cleaned;
-                });
-              }
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let activeChannel: RealtimeChannel | null = null;
+    let unmounted = false;
+
+    const subscribeChannel = () => {
+      if (!supabase || unmounted) return;
+      if (activeChannel) {
+        supabase.removeChannel(activeChannel);
+      }
+      setRealtimeStatus('CONNECTING');
+      const ch = supabase
+        .channel('faith_food_instant_alarms', { config: { broadcast: { self: false } } })
+        .on('broadcast', { event: 'ALERT_SYNC' }, ({ payload }) => {
+          const alertPayload = (payload as { alert?: EmergencyAlert } | null)?.alert;
+          if (alertPayload) {
+            mergeSingleAlertIntoState(alertPayload);
+          }
+        })
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'faith_food_state', filter: 'id=eq.global' },
+          (payload) => {
+            const nextState = (payload.new as { state?: FaithFoodState } | null)?.state;
+            if (nextState) {
+              setState((prev) => {
+                const cleaned: FaithFoodState = {
+                  ...nextState,
+                  alerts: prev.alerts,
+                };
+                persistLocal(cleaned);
+                return cleaned;
+              });
             }
-          )
-          .on(
-            'postgres_changes',
-            { event: '*', schema: 'public', table: 'emergency_alerts' },
-            (payload) => {
-              if (payload.eventType === 'DELETE') {
-                const deletedId = (payload.old as { id?: string } | null)?.id;
-                if (deletedId) {
-                  setState((prev) => {
-                    const next = {
-                      ...prev,
-                      alerts: prev.alerts.filter((a) => a.id !== deletedId),
-                    };
-                    persistLocal(next);
-                    return next;
-                  });
-                }
-                return;
-              }
-              const row = payload.new as Record<string, unknown> | null;
-              if (row && row.id && row.id !== 'ALT-1001') {
-                const mapped = mapSupabaseAlertRow(row);
-                const optTs = optimisticDeliveredRef.current.get(mapped.id);
-                if (optTs && Date.now() - optTs < 20000 && mapped.status !== 'DELIVERED') {
-                  mapped.status = 'DELIVERED';
-                }
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'emergency_alerts' },
+          (payload) => {
+            if (payload.eventType === 'DELETE') {
+              const deletedId = (payload.old as { id?: string } | null)?.id;
+              if (deletedId) {
                 setState((prev) => {
-                  const exists = prev.alerts.some((a) => a.id === mapped.id);
-                  const nextAlerts = exists
-                    ? prev.alerts.map((a) => (a.id === mapped.id ? mapped : a))
-                    : [mapped, ...prev.alerts];
-                  const next = { ...prev, alerts: nextAlerts };
-                  lastSerializedRef.current = JSON.stringify(next);
+                  const next = {
+                    ...prev,
+                    alerts: prev.alerts.filter((a) => a.id !== deletedId),
+                  };
                   persistLocal(next);
                   return next;
                 });
               }
+              return;
             }
-          )
-          .subscribe()
-      : null;
+            const row = payload.new as Record<string, unknown> | null;
+            if (row && row.id && row.id !== 'ALT-1001') {
+              mergeSingleAlertIntoState(mapSupabaseAlertRow(row));
+            }
+          }
+        )
+        .subscribe((status) => {
+          if (unmounted) return;
+          if (status === 'SUBSCRIBED') {
+            setRealtimeStatus('SUBSCRIBED');
+          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+            setRealtimeStatus('RECONNECTING');
+            if (!reconnectTimer) {
+              reconnectTimer = setTimeout(() => {
+                reconnectTimer = null;
+                subscribeChannel();
+              }, 2000);
+            }
+          }
+        });
+      activeChannel = ch;
+      instantChannelRef.current = ch;
+    };
+
+    subscribeChannel();
 
     return () => {
+      unmounted = true;
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
       clearInterval(pollId);
       clearInterval(heartbeatId);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       channelRef.current?.close();
-      if (supabase && realtimeChannel) {
-        supabase.removeChannel(realtimeChannel);
+      instantChannelRef.current = null;
+      if (supabase && activeChannel) {
+        supabase.removeChannel(activeChannel);
       }
     };
   }, [persistLocal, refreshState, syncOfflineQueueNow]);
@@ -601,6 +658,27 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
         setState(next);
         persistLocal(next);
         channelRef.current?.postMessage({ type: 'STATE_UPDATED', state: next });
+
+        // Instant <150ms WebSocket Broadcast to all other connected devices
+        if (
+          action.type === 'TRIGGER_ALERT' ||
+          action.type === 'CLAIM_ALERT' ||
+          action.type === 'RELEASE_CLAIM' ||
+          action.type === 'ASSIGN_ALERT' ||
+          action.type === 'UPDATE_ALERT_STATUS'
+        ) {
+          const targetId = action.type === 'TRIGGER_ALERT' ? action.alert.id : action.alertId;
+          const syncedAlert = next.alerts.find((a) => a.id === targetId);
+          if (syncedAlert && instantChannelRef.current) {
+            instantChannelRef.current
+              .send({
+                type: 'broadcast',
+                event: 'ALERT_SYNC',
+                payload: { alert: syncedAlert },
+              })
+              .catch(() => {});
+          }
+        }
         return { ok: true };
       } catch {
         // Network error while online -> queue offline
@@ -629,6 +707,7 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
         isSyncing,
         lastSyncNotice,
         dbError,
+        realtimeStatus,
         dispatchAction,
         syncOfflineQueueNow,
         refreshState,

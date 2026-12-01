@@ -201,7 +201,7 @@ function DeliveryCountdownTimer({
 }
 
 export default function MasterAdminPage() {
-  const { state, dispatchAction, isOnline, pendingOfflineCount, dbError } = useFaithFood();
+  const { state, dispatchAction, isOnline, pendingOfflineCount, dbError, realtimeStatus } = useFaithFood();
   const { cms: liveCms, menu: liveMenu, isLoading: isCmsLoading, isSaving: isCmsSaving, saveCmsConfig } = useCmsConfig();
 
   // Auth State
@@ -623,6 +623,16 @@ export default function MasterAdminPage() {
               {sirenTesting ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
               {sirenTesting ? 'Stop Siren' : audioUnlocked ? 'Audio Armed / Test' : 'Enable Audio / Test Siren'}
             </button>
+
+            <span
+              className={`rounded-xl px-3 py-1.5 text-xs font-extrabold ${
+                realtimeStatus === 'SUBSCRIBED'
+                  ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'
+                  : 'bg-amber-500/25 text-amber-200 border border-amber-400/40'
+              }`}
+            >
+              {realtimeStatus === 'SUBSCRIBED' ? '⚡ Live Connected' : '🔄 Reconnecting...'}
+            </span>
 
             <span className="rounded-xl bg-white/10 px-3 py-1.5 text-xs font-bold">
               {isOnline ? '🟢 Online' : `🟡 Offline (${pendingOfflineCount})`}

@@ -25,7 +25,8 @@ export function useEmergencyAlerts(
   currentBuilding?: number | string | null,
   currentPhone?: string
 ) {
-  const { state, dispatchAction, refreshState, isOnline, pendingOfflineCount, dbError } = useFaithFood();
+  const { state, dispatchAction, refreshState, isOnline, pendingOfflineCount, dbError, realtimeStatus } =
+    useFaithFood();
   const [nowMs, setNowMs] = useState<number>(0);
 
   // Fetch fresh rows immediately on mount to overwrite any stale localStorage cache
@@ -110,5 +111,6 @@ export function useEmergencyAlerts(
     isOnline,
     pendingOfflineCount,
     dbError,
+    realtimeStatus,
   };
 }
