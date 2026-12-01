@@ -11,11 +11,13 @@ import {
   ClipboardCheck,
   Clock,
   Flame,
+  History,
   Lock,
   LogOut,
   MapPin,
   Navigation,
   PauseCircle,
+  Search,
   ShieldCheck,
   Truck,
   User,
@@ -79,8 +81,10 @@ export default function StaffFieldAppPage() {
   // Claim ETA per alert
   const [claimEtaMap, setClaimEtaMap] = useState<Record<string, number>>({});
 
-  // 4-Tab Mobile Dashboard Navigation
-  const [activeStaffTab, setActiveStaffTab] = useState<'emergency' | 'incoming' | 'closing' | 'profile'>('emergency');
+  // 5-Tab Mobile Dashboard Navigation + History Filters
+  const [activeStaffTab, setActiveStaffTab] = useState<'emergency' | 'incoming' | 'history' | 'closing' | 'profile'>('emergency');
+  const [historyFilter, setHistoryFilter] = useState<'all' | 'requested' | 'supplied'>('all');
+  const [historySearch, setHistorySearch] = useState('');
 
   useEffect(() => {
     Promise.resolve().then(() => {
@@ -819,7 +823,235 @@ export default function StaffFieldAppPage() {
       </div>
       )}
 
-      {/* TAB 3: MEAL CLOSING & CENTRAL KITCHEN DISPATCH TAB */}
+      {/* TAB 3: COMPLETE FOOD TRANSFER HISTORY TAB */}
+      {activeStaffTab === 'history' && (() => {
+        const myPhoneDigits = (loggedInStaff.phone || '').replace(/\D/g, '').slice(-10);
+        const isSuppliedByMe = (a: SimpleEmergencyAlert) =>
+          a.claims.some(
+            (c) =>
+              c.staff_id === loggedInStaff.id ||
+              (myPhoneDigits.length >= 7 &&
+                (c.staff_phone || '').replace(/\D/g, '').slice(-10) === myPhoneDigits)
+          );
+
+        const totalTransfersCount = simpleAlerts.length;
+        const maineMangayaCount = mySentAlerts.length;
+        const maineDiyaCount = simpleAlerts.filter(isSuppliedByMe).length;
+
+        const q = historySearch.trim().toLowerCase();
+        const filteredHistory = simpleAlerts.filter((a) => {
+          if (historyFilter === 'requested' && !isSender(a, currentUserIdentity)) return false;
+          if (historyFilter === 'supplied' && !isSuppliedByMe(a)) return false;
+          if (!q) return true;
+          const bldgStr = `building #${a.building_no} bldg ${a.building_no} ${String(a.building_no).padStart(2, '0')}`;
+          const supplierNames = a.claims.map((c) => `${c.staff_name} ${c.staff_building}`).join(' ').toLowerCase();
+          return (
+            a.item_name.toLowerCase().includes(q) ||
+            a.requester_name.toLowerCase().includes(q) ||
+            bldgStr.includes(q) ||
+            supplierNames.includes(q)
+          );
+        });
+
+        return (
+          <div className="mb-6 space-y-4">
+            <h2 className="font-serif-display text-lg font-extrabold text-[#240436]">
+              Food Transfer History
+            </h2>
+
+            {/* Top Summary Counters */}
+            <div className="grid grid-cols-3 gap-2">
+              <div className="glass-card rounded-2xl p-3 text-center">
+                <p className="text-[10px] font-extrabold uppercase text-[#531274]">Total Transfers</p>
+                <p className="mt-0.5 font-serif-display text-xl font-extrabold text-[#240436]">
+                  {totalTransfersCount}
+                </p>
+              </div>
+              <div className="rounded-2xl border border-red-200 bg-red-50 p-3 text-center">
+                <p className="text-[10px] font-extrabold uppercase text-red-700">Maine Mangaya</p>
+                <p className="mt-0.5 font-serif-display text-xl font-extrabold text-red-700">
+                  {maineMangayaCount}
+                </p>
+              </div>
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-3 text-center">
+                <p className="text-[10px] font-extrabold uppercase text-emerald-800">Maine Diya</p>
+                <p className="mt-0.5 font-serif-display text-xl font-extrabold text-emerald-800">
+                  {maineDiyaCount}
+                </p>
+              </div>
+            </div>
+
+            {/* 3 Filter Pills + Search */}
+            <div className="space-y-2">
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: 'all' as const, label: `All (${totalTransfersCount})` },
+                    { id: 'requested' as const, label: `Maine Mangaya (${maineMangayaCount})` },
+                    { id: 'supplied' as const, label: `Maine Diya (${maineDiyaCount})` },
+                  ]
+                ).map(({ id, label }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setHistoryFilter(id)}
+                    className={`rounded-xl px-2 py-2 text-[11px] font-extrabold transition ${
+                      historyFilter === id
+                        ? 'bg-[#240436] text-[#FBBF24] shadow'
+                        : 'border border-[#E8DEC8] bg-white text-[#240436]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#531274]" />
+                <input
+                  type="text"
+                  value={historySearch}
+                  onChange={(e) => setHistorySearch(e.target.value)}
+                  placeholder="Search Building #, Staff Name, or Item..."
+                  className="w-full rounded-xl border border-[#E8DEC8] bg-white py-2.5 pl-9 pr-3 text-xs font-semibold text-[#240436]"
+                />
+              </div>
+            </div>
+
+            {/* Transfer History Cards */}
+            {filteredHistory.length === 0 ? (
+              <div className="glass-card rounded-2xl p-6 text-center text-xs font-bold text-[#531274]">
+                No food transfer records found for this filter.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {filteredHistory.map((alert) => {
+                  const isOpen = alert.status === 'OPEN';
+                  const isDelivered = alert.status === 'DELIVERED';
+                  const createdDate = new Date(alert.created_at);
+                  const dateLabel = createdDate.toLocaleDateString([], {
+                    day: '2-digit',
+                    month: 'short',
+                  });
+                  const timeLabel = createdDate.toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  });
+
+                  return (
+                    <div
+                      key={alert.id}
+                      className={`glass-card rounded-2xl border-l-4 p-4 ${
+                        isOpen
+                          ? 'border-l-red-600'
+                          : isDelivered
+                          ? 'border-l-emerald-600'
+                          : 'border-l-amber-500'
+                      }`}
+                    >
+                      {/* Header */}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="text-sm font-extrabold text-[#240436]">
+                            {alert.total_quantity} {alert.unit} {alert.item_name}
+                          </p>
+                          <p className="text-[11px] font-semibold text-[#531274]">
+                            {dateLabel} • {timeLabel} ({alert.meal_type})
+                          </p>
+                        </div>
+                        <span
+                          className={`rounded-full px-2.5 py-1 text-[10px] font-extrabold ${
+                            isOpen
+                              ? 'bg-red-600 text-white'
+                              : isDelivered
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-amber-400 text-[#160222]'
+                          }`}
+                        >
+                          {isOpen ? 'OPEN' : isDelivered ? 'DELIVERED' : 'ACCEPTED / IN-TRANSIT'}
+                        </span>
+                      </div>
+
+                      {/* From -> To Transfer Box */}
+                      <div className="mt-3 space-y-2 rounded-xl border border-[#E8DEC8] bg-[#FAF8F5] p-3 text-xs">
+                        {/* Kisne Mangaya (Receiver) */}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <p className="text-[10px] font-extrabold uppercase text-red-700">
+                              Kisne Mangaya (Receiver)
+                            </p>
+                            <p className="font-extrabold text-[#240436]">
+                              {alert.requester_name} • Building #{String(alert.building_no).padStart(2, '0')}
+                            </p>
+                          </div>
+                          {alert.requester_phone && (
+                            <a
+                              href={`tel:${alert.requester_phone}`}
+                              className="rounded-lg bg-[#240436] px-2.5 py-1 text-[11px] font-extrabold text-[#FBBF24]"
+                            >
+                              📞 {alert.requester_phone}
+                            </a>
+                          )}
+                        </div>
+
+                        <div className="border-t border-[#E8DEC8] pt-2">
+                          <p className="text-[10px] font-extrabold uppercase text-emerald-800">
+                            Kisne Diya (Supplier)
+                          </p>
+                          {alert.claims.length === 0 ? (
+                            <p className="mt-0.5 text-[11px] font-semibold italic text-slate-600">
+                              Abhi kisi ne accept nahi kiya
+                            </p>
+                          ) : (
+                            <div className="mt-1 space-y-1.5">
+                              {alert.claims.map((claim, idx) => (
+                                <div
+                                  key={`${alert.id}-clm-${idx}`}
+                                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white p-2 border border-emerald-200"
+                                >
+                                  <div>
+                                    <p className="font-extrabold text-[#240436]">
+                                      {claim.staff_name} • Building #{String(claim.staff_building).padStart(2, '0')}
+                                    </p>
+                                    <p className="text-[11px] font-semibold text-emerald-800">
+                                      Supplied: {alert.total_quantity} {alert.unit} • ETA {claim.eta_minutes} min
+                                    </p>
+                                  </div>
+                                  {claim.staff_phone && (
+                                    <a
+                                      href={`tel:${claim.staff_phone}`}
+                                      className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-extrabold text-white"
+                                    >
+                                      📞 {claim.staff_phone}
+                                    </a>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Delivery Confirmation Timestamp */}
+                      {isDelivered && alert.delivered_at && (
+                        <p className="mt-2 text-[11px] font-extrabold text-emerald-700">
+                          ✓ Delivered at{' '}
+                          {new Date(alert.delivered_at).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* TAB 4: MEAL CLOSING & CENTRAL KITCHEN DISPATCH TAB */}
       {activeStaffTab === 'closing' && (
         <>
       {/* Central Kitchen 1-Tap Dispatch (Shown to Central Kitchen Head) */}
@@ -1228,7 +1460,7 @@ export default function StaffFieldAppPage() {
         aria-label="Staff Dashboard Navigation"
         className="fixed inset-x-0 bottom-0 z-40 border-t border-[#E8DEC8] bg-white/95 px-2 py-2 shadow-[0_-4px_20px_rgba(22,2,34,0.12)] backdrop-blur"
       >
-        <div className="mx-auto grid max-w-2xl grid-cols-4 gap-1">
+        <div className="mx-auto grid max-w-2xl grid-cols-5 gap-1">
           {[
             {
               id: 'emergency' as const,
@@ -1237,6 +1469,7 @@ export default function StaffFieldAppPage() {
               badge: mySentAlerts.filter((a) => a.status !== 'DELIVERED').length,
             },
             { id: 'incoming' as const, label: 'Incoming', icon: BellRing, badge: incomingAlerts.length },
+            { id: 'history' as const, label: 'History', icon: History, badge: 0 },
             { id: 'closing' as const, label: 'Closing', icon: ClipboardCheck, badge: 0 },
             { id: 'profile' as const, label: 'Profile', icon: User, badge: 0 },
           ].map(({ id, label, icon: Icon, badge }) => {
