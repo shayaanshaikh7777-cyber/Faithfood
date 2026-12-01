@@ -68,11 +68,13 @@ export function useCmsConfig() {
       };
     }
 
-    // 4. Supabase Realtime subscription on id=eq.cms_config
+    // 4. Supabase Realtime subscription on id=eq.cms_config (unique channel per mount)
     const supabase = getSupabaseClient();
-    const channel = supabase
-      ? supabase
-          .channel('faith-food-cms-config-realtime')
+    let channel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
+    if (supabase) {
+      try {
+        channel = supabase
+          .channel(`faith-food-cms-config-${Math.random().toString(36).slice(2)}`)
           .on(
             'postgres_changes',
             { event: '*', schema: 'public', table: 'faith_food_state', filter: 'id=eq.cms_config' },
@@ -85,8 +87,11 @@ export function useCmsConfig() {
               }
             }
           )
-          .subscribe()
-      : null;
+          .subscribe();
+      } catch (err) {
+        console.error('[useCmsConfig] Realtime subscribe error:', err);
+      }
+    }
 
     return () => {
       active = false;

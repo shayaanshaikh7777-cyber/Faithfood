@@ -120,27 +120,35 @@ export function AdminLiveGpsMap({ onToast }: AdminLiveGpsMapProps) {
   }, [cms.googleMapsApiKey]);
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
     const supabase = getSupabaseClient();
     if (!supabase) return;
-    const ch = supabase
-      .channel('admin-gps-realtime-all')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'staff_locations' },
-        () => {
-          refreshState();
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'emergency_alerts' },
-        () => {
-          refreshState();
-        }
-      )
-      .subscribe();
+    let ch: ReturnType<typeof supabase.channel> | null = null;
+    try {
+      ch = supabase
+        .channel(`admin-gps-realtime-${Math.random().toString(36).slice(2)}`)
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'staff_locations' },
+          () => {
+            refreshState();
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'emergency_alerts' },
+          () => {
+            refreshState();
+          }
+        )
+        .subscribe();
+    } catch (err) {
+      console.error('[AdminLiveGpsMap] Realtime subscribe error:', err);
+    }
     return () => {
-      supabase.removeChannel(ch);
+      if (ch) {
+        supabase.removeChannel(ch);
+      }
     };
   }, [refreshState]);
 

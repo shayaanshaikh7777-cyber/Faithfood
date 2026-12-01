@@ -169,12 +169,20 @@ class SirenGenerator {
         high = !high;
       }, 300);
 
-      if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-        const pattern = [600, 200, 600, 200, 600];
-        navigator.vibrate(pattern);
-        this.vibrateIntervalId = setInterval(() => {
+      if (this.isDutyArmed && typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+        try {
+          const pattern = [600, 200, 600, 200, 600];
           navigator.vibrate(pattern);
-        }, 2400);
+          this.vibrateIntervalId = setInterval(() => {
+            try {
+              navigator.vibrate(pattern);
+            } catch {
+              // ignore
+            }
+          }, 2400);
+        } catch {
+          // ignore
+        }
       }
     } catch {
       // Browser autoplay policy may block audio before first user gesture

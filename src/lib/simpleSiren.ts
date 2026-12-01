@@ -13,11 +13,13 @@ class SimpleSirenEngine {
   private vibrateId: ReturnType<typeof setInterval> | null = null;
   private isPlaying = false;
   private listenerAttached = false;
+  private hasUserGesture = false;
 
   public attachAutoUnlock() {
     if (typeof window === 'undefined' || this.listenerAttached) return;
     this.listenerAttached = true;
     const handler = () => {
+      this.hasUserGesture = true;
       this.unlock();
     };
     window.addEventListener('pointerdown', handler, { once: true });
@@ -25,6 +27,7 @@ class SimpleSirenEngine {
 
   public unlock() {
     if (typeof window === 'undefined') return;
+    this.hasUserGesture = true;
     try {
       const w = window as WebkitWindow;
       const AudioCtx = window.AudioContext || w.webkitAudioContext;
@@ -83,12 +86,20 @@ class SimpleSirenEngine {
         high = !high;
       }, 300);
 
-      if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-        const pattern = [500, 200, 500];
-        navigator.vibrate(pattern);
-        this.vibrateId = setInterval(() => {
+      if (this.hasUserGesture && typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+        try {
+          const pattern = [500, 200, 500];
           navigator.vibrate(pattern);
-        }, 2000);
+          this.vibrateId = setInterval(() => {
+            try {
+              navigator.vibrate(pattern);
+            } catch {
+              // ignore
+            }
+          }, 2000);
+        } catch {
+          // ignore
+        }
       }
     } catch {
       // ignore browser audio restriction before user gesture

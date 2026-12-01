@@ -385,10 +385,11 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
       });
     };
 
-    // Single Shared Supabase Realtime Channel: Instant <150ms Broadcast + Postgres Backup
+    // Single Shared Supabase Realtime Channel for Broadcast + Unique Channel for postgres_changes
     const supabase = getSupabaseClient();
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let activeChannel: RealtimeChannel | null = null;
+    let pgChannel: RealtimeChannel | null = null;
     let unmounted = false;
 
     const subscribeChannel = () => {
@@ -396,72 +397,84 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
       if (activeChannel) {
         supabase.removeChannel(activeChannel);
       }
+      if (pgChannel) {
+        supabase.removeChannel(pgChannel);
+      }
       setRealtimeStatus('CONNECTING');
-      const ch = supabase
-        .channel('faith_food_instant_alarms', { config: { broadcast: { self: false } } })
-        .on('broadcast', { event: 'ALERT_SYNC' }, ({ payload }) => {
-          const alertPayload = (payload as { alert?: EmergencyAlert } | null)?.alert;
-          if (alertPayload) {
-            mergeSingleAlertIntoState(alertPayload);
-          }
-        })
-        .on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table: 'faith_food_state', filter: 'id=eq.global' },
-          (payload) => {
-            const nextState = (payload.new as { state?: FaithFoodState } | null)?.state;
-            if (nextState) {
-              setState((prev) => {
-                const cleaned: FaithFoodState = {
-                  ...nextState,
-                  alerts: prev.alerts,
-                };
-                persistLocal(cleaned);
-                return cleaned;
-              });
+      try {
+        const ch = supabase
+          .channel('faith_food_instant_alarms', { config: { broadcast: { self: false } } })
+          .on('broadcast', { event: 'ALERT_SYNC' }, ({ payload }) => {
+            const alertPayload = (payload as { alert?: EmergencyAlert } | null)?.alert;
+            if (alertPayload) {
+              mergeSingleAlertIntoState(alertPayload);
             }
-          }
-        )
-        .on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table: 'emergency_alerts' },
-          (payload) => {
-            if (payload.eventType === 'DELETE') {
-              const deletedId = (payload.old as { id?: string } | null)?.id;
-              if (deletedId) {
+          })
+          .subscribe((status) => {
+            if (unmounted) return;
+            if (status === 'SUBSCRIBED') {
+              setRealtimeStatus('SUBSCRIBED');
+            } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+              setRealtimeStatus('RECONNECTING');
+              if (!reconnectTimer) {
+                reconnectTimer = setTimeout(() => {
+                  reconnectTimer = null;
+                  subscribeChannel();
+                }, 2000);
+              }
+            }
+          });
+        activeChannel = ch;
+        instantChannelRef.current = ch;
+
+        pgChannel = supabase
+          .channel(`faith-food-pg-${Math.random().toString(36).slice(2)}`)
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'faith_food_state', filter: 'id=eq.global' },
+            (payload) => {
+              const nextState = (payload.new as { state?: FaithFoodState } | null)?.state;
+              if (nextState) {
                 setState((prev) => {
-                  const next = {
-                    ...prev,
-                    alerts: prev.alerts.filter((a) => a.id !== deletedId),
+                  const cleaned: FaithFoodState = {
+                    ...nextState,
+                    alerts: prev.alerts,
                   };
-                  persistLocal(next);
-                  return next;
+                  persistLocal(cleaned);
+                  return cleaned;
                 });
               }
-              return;
             }
-            const row = payload.new as Record<string, unknown> | null;
-            if (row && row.id && row.id !== 'ALT-1001') {
-              mergeSingleAlertIntoState(mapSupabaseAlertRow(row));
+          )
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'emergency_alerts' },
+            (payload) => {
+              if (payload.eventType === 'DELETE') {
+                const deletedId = (payload.old as { id?: string } | null)?.id;
+                if (deletedId) {
+                  setState((prev) => {
+                    const next = {
+                      ...prev,
+                      alerts: prev.alerts.filter((a) => a.id !== deletedId),
+                    };
+                    persistLocal(next);
+                    return next;
+                  });
+                }
+                return;
+              }
+              const row = payload.new as Record<string, unknown> | null;
+              if (row && row.id && row.id !== 'ALT-1001') {
+                mergeSingleAlertIntoState(mapSupabaseAlertRow(row));
+              }
             }
-          }
-        )
-        .subscribe((status) => {
-          if (unmounted) return;
-          if (status === 'SUBSCRIBED') {
-            setRealtimeStatus('SUBSCRIBED');
-          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
-            setRealtimeStatus('RECONNECTING');
-            if (!reconnectTimer) {
-              reconnectTimer = setTimeout(() => {
-                reconnectTimer = null;
-                subscribeChannel();
-              }, 2000);
-            }
-          }
-        });
-      activeChannel = ch;
-      instantChannelRef.current = ch;
+          )
+          .subscribe();
+      } catch (err) {
+        console.error('[FaithFoodContext] Realtime subscribe error:', err);
+        setRealtimeStatus('RECONNECTING');
+      }
     };
 
     subscribeChannel();
@@ -479,6 +492,9 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
       instantChannelRef.current = null;
       if (supabase && activeChannel) {
         supabase.removeChannel(activeChannel);
+      }
+      if (supabase && pgChannel) {
+        supabase.removeChannel(pgChannel);
       }
     };
   }, [persistLocal, refreshState, syncOfflineQueueNow]);

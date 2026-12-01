@@ -194,55 +194,68 @@ export function useSimpleAlarms() {
 
     let unmounted = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    let activeChannel: RealtimeChannel | null = null;
+    let broadcastChannel: RealtimeChannel | null = null;
+    let pgChannel: RealtimeChannel | null = null;
 
     const subscribe = () => {
       if (unmounted) return;
-      if (activeChannel) {
-        supabase.removeChannel(activeChannel);
+      if (broadcastChannel) {
+        supabase.removeChannel(broadcastChannel);
+      }
+      if (pgChannel) {
+        supabase.removeChannel(pgChannel);
       }
       setConnectionStatus('CONNECTING');
-      const ch = supabase
-        .channel('faith_alarms_v2', { config: { broadcast: { self: false } } })
-        .on('broadcast', { event: 'SYNC' }, ({ payload }) => {
-          const alertPayload = (payload as { alert?: Record<string, unknown> } | null)?.alert;
-          if (alertPayload && alertPayload.id) {
-            upsertAlertInState(normalizeAlertRow(alertPayload));
-          }
-        })
-        .on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table: 'emergency_alerts' },
-          (payload) => {
-            if (payload.eventType === 'DELETE') {
-              const delId = (payload.old as { id?: string } | null)?.id;
-              if (delId) {
-                setAlerts((prev) => prev.filter((a) => a.id !== delId));
+      try {
+        const ch = supabase
+          .channel('faith_alarms_v2', { config: { broadcast: { self: false } } })
+          .on('broadcast', { event: 'SYNC' }, ({ payload }) => {
+            const alertPayload = (payload as { alert?: Record<string, unknown> } | null)?.alert;
+            if (alertPayload && alertPayload.id) {
+              upsertAlertInState(normalizeAlertRow(alertPayload));
+            }
+          })
+          .subscribe((status) => {
+            if (unmounted) return;
+            if (status === 'SUBSCRIBED') {
+              setConnectionStatus('LIVE');
+            } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+              setConnectionStatus('ERROR');
+              if (!reconnectTimer) {
+                reconnectTimer = setTimeout(() => {
+                  reconnectTimer = null;
+                  subscribe();
+                }, 2000);
               }
-              return;
             }
-            const row = payload.new as Record<string, unknown> | null;
-            if (row && row.id) {
-              upsertAlertInState(normalizeAlertRow(row));
+          });
+        broadcastChannel = ch;
+        channelRef.current = ch;
+
+        pgChannel = supabase
+          .channel(`faith-alarms-pg-${Math.random().toString(36).slice(2)}`)
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'emergency_alerts' },
+            (payload) => {
+              if (payload.eventType === 'DELETE') {
+                const delId = (payload.old as { id?: string } | null)?.id;
+                if (delId) {
+                  setAlerts((prev) => prev.filter((a) => a.id !== delId));
+                }
+                return;
+              }
+              const row = payload.new as Record<string, unknown> | null;
+              if (row && row.id) {
+                upsertAlertInState(normalizeAlertRow(row));
+              }
             }
-          }
-        )
-        .subscribe((status) => {
-          if (unmounted) return;
-          if (status === 'SUBSCRIBED') {
-            setConnectionStatus('LIVE');
-          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
-            setConnectionStatus('ERROR');
-            if (!reconnectTimer) {
-              reconnectTimer = setTimeout(() => {
-                reconnectTimer = null;
-                subscribe();
-              }, 2000);
-            }
-          }
-        });
-      activeChannel = ch;
-      channelRef.current = ch;
+          )
+          .subscribe();
+      } catch (err) {
+        console.error('[useSimpleAlarms] Realtime subscribe error:', err);
+        setConnectionStatus('ERROR');
+      }
     };
 
     subscribe();
@@ -261,8 +274,11 @@ export function useSimpleAlarms() {
       document.removeEventListener('visibilitychange', handleWakeUp);
       window.removeEventListener('focus', handleWakeUp);
       channelRef.current = null;
-      if (activeChannel) {
-        supabase.removeChannel(activeChannel);
+      if (broadcastChannel) {
+        supabase.removeChannel(broadcastChannel);
+      }
+      if (pgChannel) {
+        supabase.removeChannel(pgChannel);
       }
     };
   }, [fetchAlerts, upsertAlertInState]);
