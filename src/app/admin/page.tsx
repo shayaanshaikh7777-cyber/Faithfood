@@ -161,18 +161,16 @@ function DeliveryCountdownTimer({
 
   if (isAlertUnclaimed(status)) {
     const elapsedSec = Math.max(0, Math.floor((nowMs - new Date(triggeredAt).getTime()) / 1000));
-    if (elapsedSec >= 20) {
-      return (
-        <span className="inline-flex items-center gap-1 rounded-full bg-red-700 px-2.5 py-0.5 text-[10px] font-extrabold text-white animate-pulse">
-          <Clock className="h-3 w-3" />
-          WAVE 2 ALL-STAFF ({elapsedSec}s)
-        </span>
-      );
-    }
+    const mm = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
+    const ss = String(elapsedSec % 60).padStart(2, '0');
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-900">
+      <span
+        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${
+          elapsedSec >= 60 ? 'bg-red-700 text-white animate-pulse' : 'bg-amber-100 text-amber-900'
+        }`}
+      >
         <Clock className="h-3 w-3" />
-        WAVE 1 NEAREST ({20 - elapsedSec}s to Wave 2)
+        ⏱ Waiting {mm}m {ss}s
       </span>
     );
   }
@@ -203,7 +201,7 @@ function DeliveryCountdownTimer({
 }
 
 export default function MasterAdminPage() {
-  const { state, dispatchAction, isOnline, pendingOfflineCount } = useFaithFood();
+  const { state, dispatchAction, isOnline, pendingOfflineCount, dbError } = useFaithFood();
   const { cms: liveCms, menu: liveMenu, isLoading: isCmsLoading, isSaving: isCmsSaving, saveCmsConfig } = useCmsConfig();
 
   // Auth State
@@ -628,6 +626,14 @@ export default function MasterAdminPage() {
 
             <span className="rounded-xl bg-white/10 px-3 py-1.5 text-xs font-bold">
               {isOnline ? '🟢 Online' : `🟡 Offline (${pendingOfflineCount})`}
+            </span>
+
+            <span
+              className={`rounded-xl px-3 py-1.5 text-xs font-extrabold ${
+                dbError ? 'bg-red-600 text-white' : 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'
+              }`}
+            >
+              {dbError ? 'DB Error' : `DB: ${state.alerts.length} rows`}
             </span>
             <Link
               href="/staff"
@@ -1279,11 +1285,18 @@ export default function MasterAdminPage() {
                 </button>
               </div>
 
+              {dbError && (
+                <div className="flex items-center gap-2 rounded-2xl border-2 border-red-400 bg-red-50 p-4 text-xs font-extrabold text-red-900 shadow-sm">
+                  <AlertTriangle className="h-5 w-5 shrink-0 text-red-600" />
+                  <span>Supabase Database Error: {dbError}</span>
+                </div>
+              )}
+
               {/* Admin Quick Trigger */}
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  await dispatchAction({
+                  const res = await dispatchAction({
                     type: 'TRIGGER_ALERT',
                     alert: {
                       id: `ALT-${Date.now().toString().slice(-5)}`,
@@ -1291,15 +1304,22 @@ export default function MasterAdminPage() {
                       mealType: getCurrentMealType(),
                       itemName: alertItem,
                       shortageQty: alertQty,
+                      totalQuantity: alertQty,
                       unit: alertUnit,
                       remainingQty: alertQty,
+                      claimedQuantity: 0,
+                      claims: [],
                       urgency: alertUrgency,
-                      status: 'Unclaimed',
+                      status: 'UNCLAIMED',
                       triggeredBy: `Admin Dispatch (Bldg #${alertBuilding})`,
                       triggeredAt: new Date().toISOString(),
                     },
                   });
-                  showToast(`Emergency Alarm broadcasted for Building #${alertBuilding}`);
+                  if (res.ok) {
+                    showToast(`Emergency Alarm broadcasted for Building #${alertBuilding}`);
+                  } else {
+                    showToast(`DB Error: ${res.error || 'Failed to broadcast alarm'}`);
+                  }
                 }}
                 className="glass-card grid gap-3 rounded-3xl border-2 border-red-200 p-5 sm:grid-cols-6"
               >

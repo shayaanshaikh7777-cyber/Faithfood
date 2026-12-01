@@ -57,14 +57,21 @@ export function EmergencyAlarmOverlay() {
   const [etaMinutes, setEtaMinutes] = useState<number>(5);
   const [submitting, setSubmitting] = useState(false);
 
-  // Tick every 1s for Wave 1 (0-20s) -> Wave 2 (20s+) & Overdue ETA detection
+  // Tick every 1s for overdue ETA detection & auto-unlock AudioContext on first gesture
   useEffect(() => {
     Promise.resolve().then(() => {
       setNowMs(Date.now());
       setDismissedIds(loadDismissedAlarmIds());
     });
+    const unlock = () => {
+      alarmEngine.unlockAudio();
+    };
+    window.addEventListener('pointerdown', unlock, { once: true });
     const id = setInterval(() => setNowMs(Date.now()), 1000);
-    return () => clearInterval(id);
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      clearInterval(id);
+    };
   }, []);
 
   const persistDismissAlert = (alertId: string) => {
@@ -87,7 +94,7 @@ export function EmergencyAlarmOverlay() {
   const matchingAlerts = useMemo(() => {
     if (!isStaffScreen && !isAdminScreen) return [];
     if (nowMs === 0) return [];
-    const mySentIds = getMySentAlertIds();
+    const mySentIds = getMySentAlertIds(currentStaff?.id);
     const userIdentity = currentStaff
       ? {
           staffId: currentStaff.id,

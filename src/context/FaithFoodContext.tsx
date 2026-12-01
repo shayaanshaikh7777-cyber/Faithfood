@@ -124,6 +124,7 @@ interface FaithFoodContextValue {
   pendingOfflineCount: number;
   isSyncing: boolean;
   lastSyncNotice: string | null;
+  dbError: string | null;
   dispatchAction: (action: ActionPayload) => Promise<{ ok: boolean; error?: string; offlineQueued?: boolean }>;
   syncOfflineQueueNow: () => Promise<void>;
   refreshState: () => Promise<void>;
@@ -139,6 +140,7 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
   const [pendingOfflineCount, setPendingOfflineCount] = useState<number>(0);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [lastSyncNotice, setLastSyncNotice] = useState<string | null>(null);
+  const [dbError, setDbError] = useState<string | null>(null);
   const [staleOfflineAlerts, setStaleOfflineAlerts] = useState<Array<OfflineQueueItem & { ageMins: number }>>([]);
   const channelRef = useRef<BroadcastChannel | null>(null);
   const simulatedOfflineRef = useRef<boolean>(false);
@@ -161,7 +163,11 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
     try {
       const res = await fetch('/api/state', { cache: 'no-store' });
-      if (!res.ok) return;
+      if (!res.ok) {
+        setDbError(`Sync failed (${res.status})`);
+        return;
+      }
+      setDbError(null);
       const data = (await res.json()) as FaithFoodState;
       const now = Date.now();
       const cleanedAlerts = (Array.isArray(data.alerts) ? data.alerts : [])
@@ -580,9 +586,12 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
         });
         const data = await res.json();
         if (!res.ok) {
-          console.error('[dispatchAction] Server error:', data.error);
-          return { ok: false, error: data.error || 'Operation failed' };
+          const errMsg = data.error || 'Operation failed';
+          console.error('[dispatchAction] Server error:', errMsg);
+          setDbError(errMsg);
+          return { ok: false, error: errMsg };
         }
+        setDbError(null);
         const rawNext = data as FaithFoodState;
         const next: FaithFoodState = {
           ...rawNext,
@@ -619,6 +628,7 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
         pendingOfflineCount,
         isSyncing,
         lastSyncNotice,
+        dbError,
         dispatchAction,
         syncOfflineQueueNow,
         refreshState,

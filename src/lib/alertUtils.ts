@@ -1,5 +1,4 @@
-import { AlertClaim, AlertStatus, EmergencyAlert, InventoryRecord, StaffMember } from '@/types/faithfood';
-import { haversineMeters } from './seedData';
+import { AlertClaim, AlertStatus, EmergencyAlert } from '@/types/faithfood';
 
 export function isAlertDelivered(status: AlertStatus): boolean {
   const s = String(status || '').toUpperCase().trim();
@@ -35,10 +34,11 @@ export function extractBuildingNum(val?: string | number | null): number | null 
   return match ? Number(match[0]) : null;
 }
 
-export function getMySentAlertIds(): string[] {
-  if (typeof window === 'undefined') return [];
+export function getMySentAlertIds(staffId?: string): string[] {
+  if (typeof sessionStorage === 'undefined') return [];
   try {
-    const raw = localStorage.getItem(MY_SENT_ALERTS_KEY);
+    const key = staffId ? `${MY_SENT_ALERTS_KEY}_${staffId}` : MY_SENT_ALERTS_KEY;
+    const raw = sessionStorage.getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.map(String) : [];
@@ -47,12 +47,13 @@ export function getMySentAlertIds(): string[] {
   }
 }
 
-export function saveMySentAlertId(alertId: string): void {
-  if (typeof window === 'undefined' || !alertId) return;
+export function saveMySentAlertId(alertId: string, staffId?: string): void {
+  if (typeof sessionStorage === 'undefined' || !alertId) return;
   try {
-    const existing = getMySentAlertIds();
+    const key = staffId ? `${MY_SENT_ALERTS_KEY}_${staffId}` : MY_SENT_ALERTS_KEY;
+    const existing = getMySentAlertIds(staffId);
     if (!existing.includes(alertId)) {
-      localStorage.setItem(MY_SENT_ALERTS_KEY, JSON.stringify([alertId, ...existing].slice(0, 50)));
+      sessionStorage.setItem(key, JSON.stringify([alertId, ...existing].slice(0, 50)));
     }
   } catch {
     // ignore storage errors
@@ -81,7 +82,7 @@ export function isMyOwnAlert(
   }
   const alertPhone = normalizePhone(alert.requesterPhone);
   const userPhone = normalizePhone(currentUser.phone);
-  if (alertPhone && userPhone && alertPhone === userPhone) {
+  if (alertPhone.length >= 7 && userPhone.length >= 7 && alertPhone === userPhone) {
     return true;
   }
   const alertBldg = extractBuildingNum(alert.requesterBuilding ?? alert.buildingNo);
@@ -170,80 +171,4 @@ export function getAlertRemainingQty(alert: EmergencyAlert): number {
   const total = getAlertTotalQty(alert);
   const claimed = getAlertClaimedQty(alert);
   return Math.max(0, total - claimed);
-}
-
-/**
- * Checks if a staff member's building has available stock for the alert's mealType
- * (or is Central Kitchen / Floating Rider, who always have stock capacity).
- */
-export function staffHasAvailableStock(
-  staff: StaffMember,
-  alert: EmergencyAlert,
-  inventory: InventoryRecord[]
-): boolean {
-  if (staff.assignment === 'Central Kitchen' || staff.assignment === 'Floating Rider') {
-    return true;
-  }
-  if (!staff.assignedBuilding) return true;
-  const rec = inventory.find(
-    (r) => r.buildingNo === staff.assignedBuilding && r.mealType === alert.mealType
-  );
-  if (!rec) return true; // Assume available if no negative ledger entry
-  const netAvailable = rec.dispatchedQty + rec.emergencyInQty - rec.emergencyOutQty;
-  return netAvailable > 0;
-}
-
-/**
- * Smart Wave 1 (0-20s): Top 5 nearest active staff with available stock + Central Kitchen.
- * Wave 2 (>20s): All active staff across 30 buildings.
- */
-export function isStaffInActiveWave(
-  staff: StaffMember,
-  alert: EmergencyAlert,
-  allStaff: StaffMember[],
-  inventory: InventoryRecord[],
-  reqLat: number | undefined,
-  reqLng: number | undefined,
-  nowMs: number
-): { eligible: boolean; wave: 1 | 2; distanceMeters: number | null } {
-  const dist =
-    reqLat !== undefined && reqLng !== undefined
-      ? haversineMeters(staff.lat, staff.lng, reqLat, reqLng)
-      : null;
-
-  const elapsedSec = Math.max(0, Math.floor((nowMs - new Date(alert.triggeredAt).getTime()) / 1000));
-  if (elapsedSec >= 20) {
-    return { eligible: true, wave: 2, distanceMeters: dist };
-  }
-
-  // Always include Central Kitchen Head in Wave 1
-  if (staff.role === 'Central Kitchen Head' || staff.assignment === 'Central Kitchen') {
-    return { eligible: true, wave: 1, distanceMeters: dist };
-  }
-
-  // Rank active non-requester staff who have available stock by distance
-  const reqBldg = alert.requesterBuilding ?? alert.buildingNo;
-  const candidates = allStaff
-    .filter(
-      (s) =>
-        s.active &&
-        s.id !== alert.requesterStaffId &&
-        s.assignedBuilding !== reqBldg &&
-        staffHasAvailableStock(s, alert, inventory)
-    )
-    .map((s) => ({
-      id: s.id,
-      dist:
-        reqLat !== undefined && reqLng !== undefined
-          ? haversineMeters(s.lat, s.lng, reqLat, reqLng)
-          : 999999,
-    }))
-    .sort((a, b) => a.dist - b.dist);
-
-  const top5Ids = new Set(candidates.slice(0, 5).map((c) => c.id));
-  return {
-    eligible: top5Ids.has(staff.id),
-    wave: 1,
-    distanceMeters: dist,
-  };
 }

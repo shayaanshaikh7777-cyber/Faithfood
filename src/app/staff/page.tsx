@@ -56,7 +56,7 @@ import { AlertUrgency, DayOfWeek, EmergencyAlert, LeftoverReason, MealType, Shor
 const STAFF_SESSION_KEY = 'ffi_staff_session_id_v1';
 
 export default function StaffFieldAppPage() {
-  const { state, dispatchAction, isOnline, pendingOfflineCount } = useFaithFood();
+  const { state, dispatchAction, isOnline, pendingOfflineCount, dbError } = useFaithFood();
 
   // Auth State
   const [loggedInStaff, setLoggedInStaff] = useState<StaffMember | null>(null);
@@ -349,7 +349,7 @@ export default function StaffFieldAppPage() {
     );
   }
 
-  const mySentIds = getMySentAlertIds();
+  const mySentIds = getMySentAlertIds(loggedInStaff.id);
   const currentUserIdentity = {
     staffId: loggedInStaff.id,
     phone: loggedInStaff.phone,
@@ -464,7 +464,7 @@ export default function StaffFieldAppPage() {
   };
 
   const dispatchNewAlert = async (alertObj: EmergencyAlert) => {
-    saveMySentAlertId(alertObj.id);
+    saveMySentAlertId(alertObj.id, loggedInStaff.id);
     const res = await dispatchAction({
       type: 'TRIGGER_ALERT',
       alert: alertObj,
@@ -809,10 +809,10 @@ export default function StaffFieldAppPage() {
         </div>
       )}
 
-      {errorNotice && (
+      {(errorNotice || dbError) && (
         <div className="mb-4 flex items-center gap-2 rounded-2xl border-2 border-red-400 bg-red-50 p-3.5 text-xs font-extrabold text-red-900">
           <AlertTriangle className="h-5 w-5 shrink-0 text-red-600" />
-          {errorNotice}
+          {errorNotice || dbError}
         </div>
       )}
 
@@ -1262,7 +1262,6 @@ export default function StaffFieldAppPage() {
                       <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-extrabold text-emerald-900">
                         <MapPin className="h-2.5 w-2.5" />
                         {formatDistanceLabel(distMeters)}
-                        {distMeters <= 300 ? ' • Nearest Active' : ''}
                       </span>
                     )}
                   </div>

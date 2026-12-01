@@ -25,7 +25,7 @@ export function useEmergencyAlerts(
   currentBuilding?: number | string | null,
   currentPhone?: string
 ) {
-  const { state, dispatchAction, refreshState, isOnline, pendingOfflineCount } = useFaithFood();
+  const { state, dispatchAction, refreshState, isOnline, pendingOfflineCount, dbError } = useFaithFood();
   const [nowMs, setNowMs] = useState<number>(0);
 
   // Fetch fresh rows immediately on mount to overwrite any stale localStorage cache
@@ -44,7 +44,7 @@ export function useEmergencyAlerts(
     }));
   }, [state.alerts]);
 
-  const mySentIds = useMemo(() => getMySentAlertIds(), [alerts.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  const mySentIds = useMemo(() => getMySentAlertIds(currentStaffId), [currentStaffId, alerts.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const currentUser = useMemo(
     () =>
@@ -109,5 +109,6 @@ export function useEmergencyAlerts(
     refreshAlerts: refreshState,
     isOnline,
     pendingOfflineCount,
+    dbError,
   };
 }

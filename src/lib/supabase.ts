@@ -231,16 +231,9 @@ export async function upsertEmergencyAlertSupabase(alert: EmergencyAlert): Promi
 
     const { error } = await client.from('emergency_alerts').upsert(payload, { onConflict: 'id' });
     if (error) {
-      // Fallback if requester_phone migration hasn't been applied on remote DB yet
-      if (error.message.includes('requester_phone')) {
-        delete payload.requester_phone;
-        const retry = await client.from('emergency_alerts').upsert(payload, { onConflict: 'id' });
-        if (!retry.error) return { ok: true };
-        console.error('[upsertEmergencyAlertSupabase]', retry.error.message);
-        return { ok: false, error: retry.error.message };
-      }
-      console.error('[upsertEmergencyAlertSupabase]', error.message);
-      return { ok: false, error: error.message };
+      const formatted = `${error.code ? `${error.code}: ` : ''}${error.message}`;
+      console.error('[upsertEmergencyAlertSupabase]', formatted);
+      return { ok: false, error: formatted };
     }
     return { ok: true };
   } catch (err) {
