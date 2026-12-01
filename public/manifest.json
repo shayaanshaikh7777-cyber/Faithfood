@@ -1,11 +1,11 @@
 {
-  "name": "Faith Food Industries — Hajj Catering Operations",
-  "short_name": "Faith Food",
+  "name": "Faith Food Staff",
+  "short_name": "Faith Food Staff",
   "description": "Hajj Catering Operations across 30 Azizia Buildings in Makkah & Madinah",
-  "start_url": "/",
+  "start_url": "/staff",
   "display": "standalone",
-  "background_color": "#FAFAFC",
-  "theme_color": "#240436",
+  "background_color": "#160222",
+  "theme_color": "#160222",
   "orientation": "portrait-primary",
   "icons": [
     {

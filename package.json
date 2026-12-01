@@ -12,6 +12,13 @@
     "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview"
   },
   "dependencies": {
+    "@capacitor/android": "^9.0.0",
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/core": "^9.0.0",
+    "@capacitor/geolocation": "^8.2.6",
+    "@capacitor/haptics": "^9.0.0",
+    "@capacitor/local-notifications": "^9.0.0",
+    "@capacitor/status-bar": "^9.0.2",
     "@supabase/supabase-js": "^2.119.2",
     "framer-motion": "^14.14.0",
     "lucide-react": "^1.84.0",
@@ -21,6 +28,7 @@
     "react-dom": "19.3.0"
   },
   "devDependencies": {
+    "@capacitor/cli": "^9.0.0",
     "@opennextjs/cloudflare": "^1.20.19",
     "@tailwindcss/turbopack": "4.3.3",
     "@types/node": "^20",
