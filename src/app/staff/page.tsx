@@ -42,6 +42,7 @@ import {
   isAlertDelivered,
   isAlertUnclaimed,
   isMyOwnAlert,
+  normalizePhone,
   saveMySentAlertId,
 } from '@/lib/alertUtils';
 import { getEffectiveHajjMode, isBuildingAwayToday } from '@/lib/analyticsUtils';
@@ -69,6 +70,7 @@ export default function StaffFieldAppPage() {
   const [selectedItems, setSelectedItems] = useState<Record<string, ShortageItemEntry>>({});
   const [urgency, setUrgency] = useState<AlertUrgency>('Critical');
   const [notice, setNotice] = useState<string | null>(null);
+  const [errorNotice, setErrorNotice] = useState<string | null>(null);
   const [audioUnlocked, setAudioUnlocked] = useState(false);
   const [sirenTesting, setSirenTesting] = useState(false);
 
@@ -241,6 +243,11 @@ export default function StaffFieldAppPage() {
     setTimeout(() => setNotice(null), 4000);
   };
 
+  const showError = (msg: string) => {
+    setErrorNotice(msg);
+    setTimeout(() => setErrorNotice(null), 6000);
+  };
+
   const handleStaffLogin = (e: React.FormEvent) => {
     e.preventDefault();
     const found = state.staff.find(
@@ -344,6 +351,7 @@ export default function StaffFieldAppPage() {
     phone: loggedInStaff.phone,
     building: myBuilding,
   };
+  const todayIsoDate = new Date().toISOString().slice(0, 10);
   const autoMenuDishes = state.menu[selectedDay]?.[selectedMeal] || [];
   const externalUnclaimedAlerts = state.alerts.filter(
     (a) =>
@@ -355,6 +363,25 @@ export default function StaffFieldAppPage() {
       !isAlertDelivered(a.status) &&
       isMyOwnAlert(a, currentUserIdentity, mySentIds)
   );
+  const mySentAlerts = state.alerts.filter(
+    (a) =>
+      isMyOwnAlert(a, currentUserIdentity, mySentIds) &&
+      (!isAlertDelivered(a.status) ||
+        String(a.deliveredAt || a.triggeredAt).slice(0, 10) === todayIsoDate)
+  );
+  const myActiveDeliveries = state.alerts
+    .filter((a) => !isAlertDelivered(a.status))
+    .map((a) => {
+      const myClaim = getActiveClaims(a).find(
+        (c) =>
+          c.status === 'IN_TRANSIT' &&
+          (c.staff_id === loggedInStaff.id ||
+            (normalizePhone(c.staff_phone) !== '' &&
+              normalizePhone(c.staff_phone) === normalizePhone(loggedInStaff.phone)))
+      );
+      return myClaim ? { alert: a, claim: myClaim } : null;
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null);
   const incomingAlerts = state.alerts.filter(
     (a) =>
       !isAlertDelivered(a.status) &&
@@ -449,6 +476,8 @@ export default function StaffFieldAppPage() {
           ? 'Offline Queued — Alarm will broadcast automatically when internet returns!'
           : `LOUD EMERGENCY ALARM SENT TO ALL 30 BUILDINGS & ADMIN!`
       );
+    } else {
+      showError(res.error || 'Failed to send emergency alert to Supabase.');
     }
   };
 
@@ -544,10 +573,104 @@ export default function StaffFieldAppPage() {
     getActiveClaims(a).some((c) => c.staff_id === loggedInStaff.id) && isAlertDelivered(a.status)
   ).length;
 
+  const renderActiveDeliveriesSection = () => {
+    if (myActiveDeliveries.length === 0) return null;
+    return (
+      <div className="mb-5 space-y-3">
+        <h2 className="font-serif-display text-base font-extrabold text-[#240436]">
+          🚚 Meri Active Deliveries (Jo Main De Raha Hoon) ({myActiveDeliveries.length})
+        </h2>
+        {myActiveDeliveries.map(({ alert, claim }) => {
+          const reqBldg = state.buildings.find((b) => b.buildingNo === alert.buildingNo);
+          const reqLat = alert.requesterLat ?? reqBldg?.lat;
+          const reqLng = alert.requesterLng ?? reqBldg?.lng;
+          return (
+            <div
+              key={`${alert.id}-${claim.claim_id}`}
+              className="rounded-2xl border-2 border-amber-400 bg-amber-50 p-4 text-[#240436] shadow-md"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="rounded-lg bg-[#240436] px-2.5 py-1 text-xs font-extrabold text-[#FBBF24]">
+                  Deliver To: Building #{String(alert.buildingNo).padStart(2, '0')}
+                </span>
+                <span className="text-xs font-extrabold text-amber-900">
+                  Requester: {alert.requesterName || alert.triggeredBy || 'Supervisor'}
+                </span>
+              </div>
+
+              <p className="mt-2 text-sm font-extrabold text-[#240436]">
+                📦 {alert.itemName} — Your Supply: {claim.qty} {alert.unit}
+              </p>
+
+              <ClaimCountdownBadge
+                claim={claim}
+                unit={alert.unit}
+                canRelease={true}
+                onRelease={async (claimId) => {
+                  const res = await dispatchAction({
+                    type: 'RELEASE_CLAIM',
+                    alertId: alert.id,
+                    claimId,
+                  });
+                  if (res.ok) {
+                    showNotice('Claim released — nearby staff have been re-alerted!');
+                  } else {
+                    showError(res.error || 'Failed to release claim.');
+                  }
+                }}
+              />
+
+              <div className="mt-3 flex flex-wrap gap-2">
+                {alert.requesterPhone && (
+                  <a
+                    href={`tel:${alert.requesterPhone}`}
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2.5 text-xs font-extrabold text-white shadow hover:bg-emerald-700"
+                  >
+                    📞 Call Requester ({alert.requesterPhone})
+                  </a>
+                )}
+                {reqLat !== undefined && reqLng !== undefined && (
+                  <a
+                    href={`https://www.google.com/maps/dir/?api=1&destination=${reqLat},${reqLng}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#240436] px-3 py-2.5 text-xs font-extrabold text-[#FBBF24] shadow hover:bg-[#3B0A54]"
+                  >
+                    <Navigation className="h-3.5 w-3.5" />
+                    📍 Open Google Maps
+                  </a>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await dispatchAction({
+                    type: 'RELEASE_CLAIM',
+                    alertId: alert.id,
+                    claimId: claim.claim_id,
+                  });
+                  if (res.ok) {
+                    showNotice('Claim released — nearby staff have been re-alerted!');
+                  } else {
+                    showError(res.error || 'Failed to release claim.');
+                  }
+                }}
+                className="mt-2 w-full rounded-xl border border-amber-400 bg-white px-3 py-2 text-xs font-extrabold text-amber-950 hover:bg-amber-100"
+              >
+                Release Claim (Nahi De Paunga)
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
   return (
     <div className="mx-auto max-w-2xl px-4 pb-28 pt-3 sm:px-6">
       {/* TOP STICKY STATUS BAR */}
-      <div className="sticky top-14 z-30 mb-4 rounded-2xl border border-[#FBBF24]/40 bg-[#240436]/95 p-3 text-white shadow-xl backdrop-blur">
+      <div className="sticky top-2 z-30 mb-4 rounded-2xl border border-[#FBBF24]/40 bg-[#240436]/95 p-3 text-white shadow-xl backdrop-blur">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
@@ -682,32 +805,54 @@ export default function StaffFieldAppPage() {
         </div>
       )}
 
+      {errorNotice && (
+        <div className="mb-4 flex items-center gap-2 rounded-2xl border-2 border-red-400 bg-red-50 p-3.5 text-xs font-extrabold text-red-900">
+          <AlertTriangle className="h-5 w-5 shrink-0 text-red-600" />
+          {errorNotice}
+        </div>
+      )}
+
       {/* TAB 1: EMERGENCY HOME TAB */}
       {activeStaffTab === 'emergency' && (
         <>
+          {renderActiveDeliveriesSection()}
+
           {/* Calm Inline Confirmation Card for Requester's Own Alerts (Sender Exclusion) */}
-          {myPendingAlerts.length > 0 && (
+          {mySentAlerts.length > 0 && (
             <div className="mb-5 space-y-3">
               <h2 className="font-serif-display text-base font-extrabold text-[#240436]">
-                My Sent Requests (Live Status Tracker)
+                My Sent Requests (Live Status Tracker) ({mySentAlerts.length})
               </h2>
-              {myPendingAlerts.map((myAlt) => {
+              {mySentAlerts.map((myAlt) => {
                 const claims = getActiveClaims(myAlt);
                 const totalQty = getAlertTotalQty(myAlt);
                 const claimedQty = getAlertClaimedQty(myAlt);
+                const isDelivered = isAlertDelivered(myAlt.status);
                 return (
                   <div
                     key={myAlt.id}
-                    className="rounded-2xl border-2 border-emerald-400 bg-emerald-50 p-4 text-emerald-950 shadow-sm"
+                    className={`rounded-2xl border-2 p-4 shadow-sm ${
+                      isDelivered
+                        ? 'border-emerald-300 bg-emerald-50/70 text-emerald-950'
+                        : 'border-emerald-400 bg-emerald-50 text-emerald-950'
+                    }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <p className="text-xs font-extrabold uppercase text-emerald-800">
-                        {claims.length > 0
+                        {isDelivered
+                          ? '🟢 DELIVERED (Khana Mil Gaya)'
+                          : claims.length > 0
                           ? `Help on the way! (${claimedQty}/${totalQty} ${myAlt.unit})`
                           : 'Alert Broadcasted! Waiting for response...'}
                       </p>
-                      <span className="rounded-full bg-[#240436] px-2 py-0.5 text-[10px] font-extrabold text-[#FBBF24]">
-                        {myAlt.status.toUpperCase()}
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                          isDelivered
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-[#240436] text-[#FBBF24]'
+                        }`}
+                      >
+                        {isDelivered ? '🟢 DELIVERED' : myAlt.status.toUpperCase()}
                       </span>
                     </div>
                     <p className="mt-1 text-sm font-extrabold text-[#240436]">
@@ -749,22 +894,28 @@ export default function StaffFieldAppPage() {
                         </div>
                       </div>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        emergencySiren.stop();
-                        dispatchAction({
-                          type: 'UPDATE_ALERT_STATUS',
-                          alertId: myAlt.id,
-                          status: 'DELIVERED',
-                        });
-                        showNotice(`🟢 DELIVERED (Khana Mil Gaya) — Building #${myBuilding} inventory synced!`);
-                      }}
-                      className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-3 text-xs font-extrabold text-white shadow-lg hover:bg-emerald-700"
-                    >
-                      <CheckCircle2 className="h-4 w-4" />
-                      ✓ MUJHE KHANA MIL GAYA (Confirm Received)
-                    </button>
+                    {!isDelivered && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          emergencySiren.stop();
+                          const res = await dispatchAction({
+                            type: 'UPDATE_ALERT_STATUS',
+                            alertId: myAlt.id,
+                            status: 'DELIVERED',
+                          });
+                          if (res.ok) {
+                            showNotice(`🟢 DELIVERED (Khana Mil Gaya) — Building #${myBuilding} inventory synced!`);
+                          } else {
+                            showError(res.error || 'Failed to mark delivered in Supabase.');
+                          }
+                        }}
+                        className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-3 text-xs font-extrabold text-white shadow-lg hover:bg-emerald-700"
+                      >
+                        <CheckCircle2 className="h-4 w-4" />
+                        ✓ MUJHE KHANA MIL GAYA (Confirm Received)
+                      </button>
+                    )}
                   </div>
                 );
               })}
@@ -1059,6 +1210,7 @@ export default function StaffFieldAppPage() {
       {/* TAB 2: INCOMING ALERTS TAB */}
       {activeStaffTab === 'incoming' && (
       <div className="mb-6 space-y-3">
+        {renderActiveDeliveriesSection()}
         <h2 className="font-serif-display text-lg font-extrabold text-[#240436]">
           Incoming Alerts from Other Buildings ({incomingAlerts.length})
         </h2>
@@ -1201,11 +1353,11 @@ export default function StaffFieldAppPage() {
                     </select>
                     <button
                       type="button"
-                      onClick={() => {
+                      onClick={async () => {
                         const cQty = claimQtyMap[alert.id] ?? remainingQty;
                         const cEta = claimEtaMap[alert.id] ?? 5;
                         emergencySiren.stop();
-                        dispatchAction({
+                        const res = await dispatchAction({
                           type: 'CLAIM_ALERT',
                           alertId: alert.id,
                           claimedByStaffId: loggedInStaff.id,
@@ -1218,7 +1370,11 @@ export default function StaffFieldAppPage() {
                           claimedQty: Math.max(1, Math.min(cQty, remainingQty)),
                           etaMinutes: cEta,
                         });
-                        showNotice(`Claimed ${Math.min(cQty, remainingQty)} ${alert.unit} — ETA ${cEta} mins`);
+                        if (res.ok) {
+                          showNotice(`Claimed ${Math.min(cQty, remainingQty)} ${alert.unit} — ETA ${cEta} mins`);
+                        } else {
+                          showError(res.error || 'Failed to save claim to Supabase.');
+                        }
                       }}
                       className="ml-auto inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white shadow hover:bg-emerald-700"
                     >

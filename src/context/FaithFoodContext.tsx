@@ -9,7 +9,7 @@ import {
   removeOfflineItem,
   sortQueueByPriority,
 } from '@/lib/offlineQueue';
-import { getSupabaseClient } from '@/lib/supabase';
+import { getSupabaseClient, mapSupabaseAlertRow } from '@/lib/supabase';
 import {
   AlertStatus,
   CmsConfig,
@@ -324,7 +324,7 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
       if (navigator.onLine) {
         refreshState();
       }
-    }, 5000);
+    }, 4000);
 
     // 15-second background connectivity heartbeat to auto-flush IndexedDB outbox
     const heartbeatId = setInterval(() => {
@@ -344,16 +344,55 @@ export function FaithFoodProvider({ children }: { children: React.ReactNode }) {
             (payload) => {
               const nextState = (payload.new as { state?: FaithFoodState } | null)?.state;
               if (nextState) {
-                setState(nextState);
-                persistLocal(nextState);
+                setState((prev) => {
+                  const cleaned: FaithFoodState = {
+                    ...nextState,
+                    alerts: prev.alerts.length > 0
+                      ? prev.alerts
+                      : (nextState.alerts || []).filter((a) => a.id !== 'ALT-1001'),
+                  };
+                  persistLocal(cleaned);
+                  return cleaned;
+                });
               }
             }
           )
           .on(
             'postgres_changes',
             { event: '*', schema: 'public', table: 'emergency_alerts' },
-            () => {
-              refreshState();
+            (payload) => {
+              if (payload.eventType === 'DELETE') {
+                const deletedId = (payload.old as { id?: string } | null)?.id;
+                if (deletedId) {
+                  setState((prev) => {
+                    const next = {
+                      ...prev,
+                      alerts: prev.alerts.filter((a) => a.id !== deletedId),
+                    };
+                    persistLocal(next);
+                    return next;
+                  });
+                }
+                return;
+              }
+              const row = payload.new as Record<string, unknown> | null;
+              if (row && row.id && row.id !== 'ALT-1001') {
+                const mapped = mapSupabaseAlertRow(row);
+                const optTs = optimisticDeliveredRef.current.get(mapped.id);
+                if (optTs && Date.now() - optTs < 20000 && mapped.status !== 'DELIVERED') {
+                  mapped.status = 'DELIVERED';
+                }
+                setState((prev) => {
+                  const exists = prev.alerts.some((a) => a.id === mapped.id);
+                  const nextAlerts = exists
+                    ? prev.alerts.map((a) => (a.id === mapped.id ? mapped : a))
+                    : [mapped, ...prev.alerts];
+                  const next = { ...prev, alerts: nextAlerts };
+                  lastSerializedRef.current = JSON.stringify(next);
+                  persistLocal(next);
+                  return next;
+                });
+              }
             }
           )
           .subscribe()
