@@ -1,21 +1,45 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { CmsConfig, EmergencyAlert, FaithFoodState, HajjiReview, StaffMember, WeeklyMenu } from '@/types/faithfood';
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim();
+const supabaseAnonKey = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '').trim();
 
-let cachedClient: SupabaseClient | null = null;
+let cachedBrowserClient: SupabaseClient | null = null;
+let cachedServerClient: SupabaseClient | null = null;
 
 export function getSupabaseClient(): SupabaseClient | null {
-  if (!supabaseUrl || !supabaseAnonKey) return null;
-  if (!cachedClient) {
-    cachedClient = createClient(supabaseUrl, supabaseAnonKey, {
-      realtime: {
-        params: { eventsPerSecond: 10 },
-      },
-    });
+  if (!supabaseUrl.startsWith('http') || supabaseAnonKey.length <= 10) {
+    return null;
   }
-  return cachedClient;
+  const isBrowser = typeof window !== 'undefined';
+  if (isBrowser && cachedBrowserClient) return cachedBrowserClient;
+  if (!isBrowser && cachedServerClient) return cachedServerClient;
+
+  try {
+    const client = createClient(supabaseUrl, supabaseAnonKey, {
+      auth: {
+        persistSession: isBrowser,
+        autoRefreshToken: isBrowser,
+        detectSessionInUrl: isBrowser,
+      },
+      ...(isBrowser
+        ? {
+            realtime: {
+              params: { eventsPerSecond: 10 },
+            },
+          }
+        : {}),
+    });
+    if (isBrowser) {
+      cachedBrowserClient = client;
+    } else {
+      cachedServerClient = client;
+    }
+    return client;
+  } catch (err) {
+    console.error('[getSupabaseClient] Failed to initialize Supabase client:', err);
+    return null;
+  }
 }
 
 export async function fetchSupabaseState(): Promise<FaithFoodState | null> {

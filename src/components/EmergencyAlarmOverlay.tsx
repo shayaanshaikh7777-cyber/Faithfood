@@ -23,6 +23,7 @@ export function EmergencyAlarmOverlay() {
   const [mutedIds, setMutedIds] = useState<string[]>([]);
   const [sirenMuted, setSirenMuted] = useState(false);
   const [nowMs, setNowMs] = useState<number>(0);
+  const [staffSessionId, setStaffSessionId] = useState<string | null>(null);
   const [etaMinutes, setEtaMinutes] = useState<number>(5);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -32,14 +33,16 @@ export function EmergencyAlarmOverlay() {
     Promise.resolve().then(() => {
       setNowMs(Date.now());
       setMutedIds(loadMutedAlarmIds());
+      if (typeof sessionStorage !== 'undefined') {
+        setStaffSessionId(sessionStorage.getItem(STAFF_SESSION_KEY));
+      }
     });
   }, []);
 
   const currentStaff = useMemo(() => {
-    if (typeof sessionStorage === 'undefined') return null;
-    const savedId = sessionStorage.getItem(STAFF_SESSION_KEY);
-    return savedId ? state.staff.find((s) => s.id === savedId && s.active) || null : null;
-  }, [state.staff]);
+    if (!staffSessionId) return null;
+    return state.staff.find((s) => s.id === staffSessionId && s.active) || null;
+  }, [state.staff, staffSessionId]);
 
   const isStaffScreen = pathname?.startsWith('/staff');
   const isAdminScreen = pathname?.startsWith('/admin') || pathname?.startsWith('/operations');

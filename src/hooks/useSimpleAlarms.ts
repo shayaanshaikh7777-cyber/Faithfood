@@ -184,6 +184,7 @@ export function useSimpleAlarms() {
   }, []);
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
     Promise.resolve().then(() => {
       fetchAlerts();
     });
