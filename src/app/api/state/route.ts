@@ -12,6 +12,8 @@ import {
   AlertClaim,
   AlertStatus,
   CmsConfig,
+  CoverPackageRecord,
+  DayOfWeek,
   EmergencyAlert,
   FaithFoodState,
   HajjModeConfig,
@@ -24,6 +26,7 @@ import {
   StaffMember,
   WeeklyMenu,
 } from '@/types/faithfood';
+import { recomputeBuildingHeadcounts } from '@/lib/coverImportUtils';
 
 export async function GET() {
   const [supaState, supaAlerts] = await Promise.all([
@@ -138,6 +141,16 @@ type ActionPayload =
       coverId: string;
       paymentStatus?: '50% Advance' | 'Paid';
       tiffinStatus?: 'Issued' | 'Pending';
+    }
+  | { type: 'IMPORT_COVER_PACKAGES'; records: CoverPackageRecord[]; replace?: boolean }
+  | { type: 'UPSERT_COVER_PACKAGE'; record: CoverPackageRecord }
+  | { type: 'DELETE_COVER_PACKAGE'; coverId: string }
+  | {
+      type: 'TOGGLE_DISH_DEMAND_TYPE';
+      day: DayOfWeek;
+      meal: MealType;
+      dishId: string;
+      demandType: 'Regular' | 'High-Demand';
     }
   | { type: 'UPSERT_STAFF'; member: StaffMember }
   | { type: 'TOGGLE_STAFF_ACTIVE'; staffId: string }
@@ -569,7 +582,8 @@ function applyAction(state: FaithFoodState, action: ActionPayload): { state: Fai
             }
           : c
       );
-      return { state: { ...state, coverPackages } };
+      const buildings = recomputeBuildingHeadcounts(state.buildings, coverPackages);
+      return { state: { ...state, coverPackages, buildings } };
     }
 
     case 'UPDATE_COVER_PACKAGE': {
@@ -583,6 +597,55 @@ function applyAction(state: FaithFoodState, action: ActionPayload): { state: Fai
           : c
       );
       return { state: { ...state, coverPackages } };
+    }
+
+    case 'IMPORT_COVER_PACKAGES': {
+      const map = new Map<string, CoverPackageRecord>();
+      if (!action.replace) {
+        state.coverPackages.forEach((c) => map.set(c.coverId, c));
+      }
+      action.records.forEach((c) => map.set(c.coverId, c));
+      const coverPackages = Array.from(map.values());
+      const buildings = recomputeBuildingHeadcounts(state.buildings, coverPackages);
+      return { state: { ...state, coverPackages, buildings } };
+    }
+
+    case 'UPSERT_COVER_PACKAGE': {
+      const idx = state.coverPackages.findIndex((c) => c.coverId === action.record.coverId);
+      const coverPackages = [...state.coverPackages];
+      if (idx >= 0) {
+        coverPackages[idx] = action.record;
+      } else {
+        coverPackages.unshift(action.record);
+      }
+      const buildings = recomputeBuildingHeadcounts(state.buildings, coverPackages);
+      return { state: { ...state, coverPackages, buildings } };
+    }
+
+    case 'DELETE_COVER_PACKAGE': {
+      const coverPackages = state.coverPackages.filter((c) => c.coverId !== action.coverId);
+      const buildings = recomputeBuildingHeadcounts(state.buildings, coverPackages);
+      return { state: { ...state, coverPackages, buildings } };
+    }
+
+    case 'TOGGLE_DISH_DEMAND_TYPE': {
+      const dayMenu = state.menu[action.day];
+      if (!dayMenu) return { state };
+      const mealList = (dayMenu[action.meal] || []).map((d) =>
+        d.id === action.dishId ? { ...d, demandType: action.demandType } : d
+      );
+      return {
+        state: {
+          ...state,
+          menu: {
+            ...state.menu,
+            [action.day]: {
+              ...dayMenu,
+              [action.meal]: mealList,
+            },
+          },
+        },
+      };
     }
 
     case 'UPSERT_STAFF': {

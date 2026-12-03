@@ -229,6 +229,9 @@ export function useSimpleAlarms() {
               }
             }
           });
+        if (ch.state === 'joined') {
+          setConnectionStatus('LIVE');
+        }
         broadcastChannel = ch;
         channelRef.current = ch;
 

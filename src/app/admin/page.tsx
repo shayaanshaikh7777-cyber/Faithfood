@@ -19,7 +19,6 @@ import {
   MapPin,
   MessageCircle,
   Moon,
-  Package,
   PackageCheck,
   PauseCircle,
   Pin,
@@ -67,13 +66,26 @@ import { generateWhatsAppDailyReport } from '@/lib/whatsappReport';
 import {
   compileDailyExecutiveReport,
   formatExecutiveWhatsAppReport,
-  generateExecutiveCsv,
 } from '@/lib/dailyReportUtils';
 import { emergencySiren } from '@/lib/audioSiren';
 import {
+  computeDayWiseVarianceReport,
+  exportVarianceReportXlsx,
+  formatVarianceWhatsAppSummary,
+  VarianceMealFilter,
+  VarianceStatusFilter,
+} from '@/lib/varianceReportUtils';
+import {
+  generateSampleCoverCsv,
+  getCoverDateStatus,
+  parseCoverIdFile,
+} from '@/lib/coverImportUtils';
+import {
   AlertUrgency,
   CmsConfig,
+  CoverPackageRecord,
   DayOfWeek,
+  EmergencyAlert,
   MealType,
   MenuDish,
   ReviewGrade,
@@ -201,6 +213,20 @@ export default function MasterAdminPage() {
   const [showBuildingAwayGrid, setShowBuildingAwayGrid] = useState(false);
   const [kitchenSlipPreview, setKitchenSlipPreview] = useState<string | null>(null);
   const [reportDate, setReportDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [varianceMealFilter, setVarianceMealFilter] = useState<VarianceMealFilter>('Full Day');
+  const [varianceStatusFilter, setVarianceStatusFilter] = useState<VarianceStatusFilter>('ALL');
+
+  // Cover ID Universal Importer & Manual Add State
+  const [coverImportPreview, setCoverImportPreview] = useState<CoverPackageRecord[] | null>(null);
+  const [coverImportWarnings, setCoverImportWarnings] = useState<string[]>([]);
+  const [coverImporting, setCoverImporting] = useState(false);
+  const [showAddCoverModal, setShowAddCoverModal] = useState(false);
+  const [newCoverId, setNewCoverId] = useState('');
+  const [newCoverName, setNewCoverName] = useState('');
+  const [newCoverPax, setNewCoverPax] = useState(4);
+  const [newCoverBldg, setNewCoverBldg] = useState(1);
+  const [newCoverArr, setNewCoverArr] = useState(() => new Date().toISOString().slice(0, 10));
+  const [newCoverDep, setNewCoverDep] = useState(() => new Date(Date.now() + 30 * 86400 * 1000).toISOString().slice(0, 10));
 
   // Staff & Roles Management State
   const [staffEditId, setStaffEditId] = useState<string | null>(null);
@@ -1484,10 +1510,32 @@ export default function MasterAdminPage() {
           {/* TAB 3: PERSON-FIRST LIVE FOOD INVENTORY, WASTAGE & SHORTAGE/ALARM LEDGER */}
           {activeTab === 'inventory' && (() => {
             const activeRatios = state.paxRatios ?? DEFAULT_PAX_RATIOS;
+            const liveEmergencyAlerts: EmergencyAlert[] = simpleAlerts.map((a) => ({
+              id: a.id,
+              buildingNo: a.building_no,
+              requesterStaffId: a.requester_staff_id,
+              requesterName: a.requester_name,
+              requesterPhone: a.requester_phone,
+              requesterBuilding: a.requester_building,
+              mealType: (a.meal_type as MealType) || 'Lunch',
+              itemName: a.item_name,
+              shortageQty: a.total_quantity,
+              totalQuantity: a.total_quantity,
+              unit: a.unit,
+              claimedQuantity: a.claimed_quantity,
+              remainingQty: Math.max(0, a.total_quantity - a.claimed_quantity),
+              urgency: 'Critical',
+              status: a.status === 'DELIVERED' ? 'DELIVERED' : a.status === 'ACCEPTED' ? 'FULLY_CLAIMED' : 'UNCLAIMED',
+              triggeredBy: a.requester_name,
+              triggeredAt: a.created_at,
+              claimedByStaff: a.claims[0]?.staff_name,
+              claimedByBuilding: a.claims[0]?.staff_building,
+              deliveredAt: a.delivered_at ?? undefined,
+            }));
             const ledgerRows = computeBuildingLedger(
               state.buildings,
               state.inventory,
-              state.alerts,
+              liveEmergencyAlerts,
               ledgerTimeframe,
               ledgerMealFilter,
               activeRatios
@@ -1785,7 +1833,7 @@ export default function MasterAdminPage() {
                     <tbody className="divide-y divide-[#E8DEC8] bg-white">
                       {displayedRows.map((row) => (
                         <tr key={row.building.buildingNo} className="hover:bg-[#FAF8F5]">
-                          <th className="px-3 py-2.5 font-extrabold text-[#240436]">
+                          <th className="whitespace-nowrap px-3 py-2.5 font-extrabold text-[#240436]">
                             Bldg #{String(row.building.buildingNo).padStart(2, '0')}
                           </th>
                           <td className="px-3 py-2.5">{row.building.activeHajjis}</td>
@@ -1826,17 +1874,17 @@ export default function MasterAdminPage() {
                           <td className="px-3 py-2.5 font-extrabold text-[#240436]">
                             {row.netConsumedPax} Pax
                           </td>
-                          <td className="px-3 py-2.5">
+                          <td className="whitespace-nowrap px-3 py-2.5">
                             {row.status === 'SHORTAGE' ? (
-                              <span className="rounded-full bg-red-100 px-2.5 py-0.5 text-[10px] font-extrabold text-red-800">
-                                🔴 Khana Kam Pada
+                              <span className="inline-block whitespace-nowrap rounded-full bg-red-100 px-2.5 py-0.5 text-[10px] font-extrabold text-red-800">
+                                🔴 Shortage
                               </span>
                             ) : row.status === 'HIGH_WASTAGE' ? (
-                              <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-950">
-                                🟡 High Wastage
+                              <span className="inline-block whitespace-nowrap rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-950">
+                                🟡 Excess
                               </span>
                             ) : (
-                              <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-900">
+                              <span className="inline-block whitespace-nowrap rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-900">
                                 🟢 Balanced
                               </span>
                             )}
@@ -1938,7 +1986,21 @@ export default function MasterAdminPage() {
             const todayStr = new Date().toISOString().slice(0, 10);
             const hajjMode = getEffectiveHajjMode(state, todayStr);
             const tomorrowDay = getTomorrowDayName();
-            const indentRows = computeTomorrowIndentRows(state, indentMeal, tomorrowDay, indentOverrides);
+            const todayVariance = computeDayWiseVarianceReport({
+              buildings: state.buildings,
+              inventory: state.inventory,
+              simpleAlerts,
+              dateStr: todayStr,
+              mealFilter: 'Full Day',
+              ratios: state.paxRatios ?? DEFAULT_PAX_RATIOS,
+            });
+            const indentRows = computeTomorrowIndentRows(
+              state,
+              indentMeal,
+              tomorrowDay,
+              indentOverrides,
+              todayVariance.rows
+            );
 
             const totalEffectiveHajjis = state.buildings.reduce(
               (s, b) => s + getEffectiveActiveHajjis(b, state.coverPackages, todayStr),
@@ -2223,25 +2285,21 @@ export default function MasterAdminPage() {
                           key={dish.id}
                           type="button"
                           onClick={async () => {
-                            const nextMenu = {
-                              ...state.menu,
-                              [tomorrowDay]: {
-                                ...state.menu[tomorrowDay],
-                                [indentMeal]: tomorrowDishes.map((d) =>
-                                  d.id === dish.id
-                                    ? { ...d, demandType: isHigh ? ('Regular' as const) : ('High-Demand' as const) }
-                                    : d
-                                ),
-                              },
-                            };
-                            await dispatchAction({ type: 'UPDATE_MENU', menu: nextMenu });
-                            showToast(`${dish.name} tagged as ${isHigh ? 'Regular (0%)' : 'High-Demand (+12%)'}`);
+                            const nextType = isHigh ? ('Regular' as const) : ('High-Demand' as const);
+                            await dispatchAction({
+                              type: 'TOGGLE_DISH_DEMAND_TYPE',
+                              day: tomorrowDay,
+                              meal: indentMeal,
+                              dishId: dish.id,
+                              demandType: nextType,
+                            });
+                            showToast(`${dish.name} tagged as ${isHigh ? 'Regular (0%)' : 'Special (+12%)'}`);
                           }}
-                          className={`rounded-full px-3 py-1 text-[11px] font-extrabold ${
+                          className={`whitespace-nowrap rounded-full px-3 py-1 text-[11px] font-extrabold ${
                             isHigh ? 'bg-red-600 text-white' : 'bg-white text-[#240436] border border-[#E8DEC8]'
                           }`}
                         >
-                          {dish.name} • {isHigh ? 'High-Demand (+12%)' : 'Regular (0%)'}
+                          {dish.name} • {isHigh ? 'Special (+12%)' : 'Regular (0%)'}
                         </button>
                       );
                     })}
@@ -2263,7 +2321,7 @@ export default function MasterAdminPage() {
                       <tbody className="divide-y divide-[#E8DEC8] bg-white">
                         {indentRows.map((row) => (
                           <tr key={row.building.buildingNo} className="hover:bg-[#FAF8F5]">
-                            <th className="px-3 py-2 font-extrabold text-[#240436]">
+                            <th className="whitespace-nowrap px-3 py-2 font-extrabold text-[#240436]">
                               Bldg #{String(row.building.buildingNo).padStart(2, '0')}
                               {row.isAway && (
                                 <span className="ml-1 rounded bg-amber-100 px-1.5 py-0.5 text-[9px] text-amber-900">
@@ -2335,6 +2393,19 @@ export default function MasterAdminPage() {
                       </p>
                     </div>
                     <div className="flex flex-wrap gap-2">
+                      {Object.keys(indentOverrides).length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIndentOverrides({});
+                            showToast('Reset tomorrow indent to automatic calculation!');
+                          }}
+                          className="inline-flex items-center gap-1 rounded-xl bg-white/15 px-3 py-2 text-xs font-extrabold text-white hover:bg-white/25"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          Reset to Auto
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
@@ -2343,12 +2414,12 @@ export default function MasterAdminPage() {
                           if (typeof navigator !== 'undefined' && navigator.clipboard) {
                             navigator.clipboard.writeText(slip).catch(() => {});
                           }
-                          showToast('Approved & Copied 4:00 AM WhatsApp Kitchen Slip!');
+                          showToast('Copied 4:00 AM Chef WhatsApp Slip!');
                         }}
                         className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-extrabold text-[#160222] hover:bg-emerald-400"
                       >
                         <MessageCircle className="h-4 w-4" />
-                        Approve &amp; Send Tomorrow&apos;s Kitchen Indent
+                        📲 Copy for Chef WhatsApp
                       </button>
                       <button
                         type="button"
@@ -2384,42 +2455,286 @@ export default function MasterAdminPage() {
                   )}
                 </div>
 
-                {/* Cover ID, Arrival/Departure, Madinah/Ziyarat & Thermos Tiffin Tracker */}
+                {/* Cover ID & Pilgrim Arrival/Departure Buffet Tracker (Direct Buffet — Zero Tiffin) */}
                 <div className="glass-card space-y-4 rounded-3xl p-5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="font-serif-display text-lg font-extrabold text-[#240436]">
-                      Cover ID, Arrival/Departure &amp; Thermos Tiffin Tracker
-                    </h3>
-                    <div className="relative">
-                      <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                      <input
-                        type="search"
-                        placeholder="Search Cover ID..."
-                        value={coverSearch}
-                        onChange={(e) => setCoverSearch(e.target.value)}
-                        className="rounded-xl border border-[#E8DEC8] bg-white py-1.5 pl-9 pr-3 text-xs font-bold"
-                      />
+                    <div>
+                      <h3 className="font-serif-display text-lg font-extrabold text-[#240436]">
+                        Cover ID &amp; Pilgrim Arrival/Departure Buffet Tracker
+                      </h3>
+                      <p className="text-xs text-[#531274]">
+                        100% Direct Building Buffet • Auto-syncs Building #01–#30 Active Hajji headcounts from `In Azizia` covers
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const csv = generateSampleCoverCsv();
+                          const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = 'faithfood-sample-covers.csv';
+                          a.click();
+                          URL.revokeObjectURL(url);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-xl border border-[#E8DEC8] bg-white px-3 py-1.5 text-xs font-extrabold text-[#240436] hover:bg-[#F4EFE6]"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Download Sample CSV
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowAddCoverModal(true)}
+                        className="inline-flex items-center gap-1 rounded-xl bg-[#240436] px-3 py-1.5 text-xs font-extrabold text-[#FBBF24]"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        + Add Cover
+                      </button>
+                      <div className="relative">
+                        <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                        <input
+                          type="search"
+                          placeholder="Search Cover ID..."
+                          value={coverSearch}
+                          onChange={(e) => setCoverSearch(e.target.value)}
+                          className="rounded-xl border border-[#E8DEC8] bg-white py-1.5 pl-9 pr-3 text-xs font-bold"
+                        />
+                      </div>
                     </div>
                   </div>
+
+                  {/* Universal Excel / CSV / PDF Cover ID Dropzone */}
+                  <label
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={async (e) => {
+                      e.preventDefault();
+                      const file = e.dataTransfer.files?.[0];
+                      if (!file) return;
+                      setCoverImporting(true);
+                      const res = await parseCoverIdFile(file);
+                      setCoverImporting(false);
+                      setCoverImportWarnings(res.warnings);
+                      if (res.records.length > 0) setCoverImportPreview(res.records);
+                      else if (res.warnings[0]) showToast(res.warnings[0]);
+                    }}
+                    className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[#F39C12] bg-[#FAF8F5] p-5 text-center transition hover:bg-[#F4EFE6]"
+                  >
+                    <Upload className="h-6 w-6 text-[#D97706]" />
+                    <p className="mt-1.5 text-xs font-extrabold text-[#240436]">
+                      {coverImporting
+                        ? 'Parsing Cover IDs...'
+                        : '📥 Upload Cover ID File (Excel .xlsx/.xls, CSV, or PDF)'}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-[#531274]">
+                      Drag &amp; drop or click to browse • Auto-extracts Cover ID, Head Pilgrim, Pax, Building # (1–30), Arrival &amp; Departure
+                    </p>
+                    <input
+                      type="file"
+                      accept=".xlsx,.xls,.csv,.pdf"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        setCoverImporting(true);
+                        const res = await parseCoverIdFile(file);
+                        setCoverImporting(false);
+                        setCoverImportWarnings(res.warnings);
+                        if (res.records.length > 0) setCoverImportPreview(res.records);
+                        else if (res.warnings[0]) showToast(res.warnings[0]);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+
+                  {/* Preview & Confirm Modal for Imported Cover IDs */}
+                  {coverImportPreview && (
+                    <div className="rounded-2xl border-2 border-emerald-500 bg-emerald-50 p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="text-sm font-extrabold text-emerald-950">
+                            Detected {coverImportPreview.length} Covers •{' '}
+                            {coverImportPreview.reduce((s, r) => s + r.groupSize, 0)} Total Hajjis across{' '}
+                            {new Set(coverImportPreview.map((r) => r.buildingNo)).size} Buildings
+                          </p>
+                          {coverImportWarnings.map((w, i) => (
+                            <p key={i} className="text-[11px] font-bold text-amber-800">{w}</p>
+                          ))}
+                        </div>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setCoverImportPreview(null)}
+                            className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-extrabold text-slate-700"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await dispatchAction({
+                                type: 'IMPORT_COVER_PACKAGES',
+                                records: coverImportPreview,
+                                replace: false,
+                              });
+                              showToast(
+                                `Imported ${coverImportPreview.length} Cover IDs & synced 30-Building headcounts!`
+                              );
+                              setCoverImportPreview(null);
+                            }}
+                            className="rounded-xl bg-emerald-600 px-4 py-1.5 text-xs font-extrabold text-white hover:bg-emerald-700"
+                          >
+                            ✓ Confirm &amp; Sync to Supabase
+                          </button>
+                        </div>
+                      </div>
+                      <div className="max-h-48 overflow-y-auto rounded-xl border border-emerald-200 bg-white">
+                        <table className="w-full text-left text-[11px]">
+                          <thead className="bg-[#240436] text-[#FBBF24]">
+                            <tr>
+                              <th className="px-2.5 py-1.5">Cover ID</th>
+                              <th className="px-2.5 py-1.5">Head Pilgrim</th>
+                              <th className="px-2.5 py-1.5">Pax</th>
+                              <th className="px-2.5 py-1.5">Bldg</th>
+                              <th className="px-2.5 py-1.5">Arrival</th>
+                              <th className="px-2.5 py-1.5">Departure</th>
+                              <th className="px-2.5 py-1.5">Status</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#E8DEC8]">
+                            {coverImportPreview.slice(0, 50).map((c) => (
+                              <tr key={c.coverId}>
+                                <td className="px-2.5 py-1.5 font-extrabold">{c.coverId}</td>
+                                <td className="px-2.5 py-1.5">{c.headName}</td>
+                                <td className="px-2.5 py-1.5 font-bold">{c.groupSize}</td>
+                                <td className="whitespace-nowrap px-2.5 py-1.5">Bldg #{String(c.buildingNo).padStart(2, '0')}</td>
+                                <td className="px-2.5 py-1.5">{c.arrivalDate || '—'}</td>
+                                <td className="px-2.5 py-1.5">{c.departureDate || '—'}</td>
+                                <td className="whitespace-nowrap px-2.5 py-1.5 font-bold">{getCoverDateStatus(c, todayStr)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Manual + Add Cover Form */}
+                  {showAddCoverModal && (
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (!newCoverId.trim() || !newCoverName.trim()) return;
+                        await dispatchAction({
+                          type: 'UPSERT_COVER_PACKAGE',
+                          record: {
+                            coverId: newCoverId.trim().toUpperCase(),
+                            headName: newCoverName.trim(),
+                            buildingNo: newCoverBldg,
+                            groupSize: Math.max(1, newCoverPax),
+                            packageType: '₹42,000 India Booking',
+                            paymentStatus: 'Paid',
+                            tiffinStatus: 'Issued',
+                            arrivalDate: newCoverArr || undefined,
+                            departureDate: newCoverDep || undefined,
+                            awayMadinah: false,
+                          },
+                        });
+                        setNewCoverId('');
+                        setNewCoverName('');
+                        setShowAddCoverModal(false);
+                        showToast('Cover ID added & Building headcount synced!');
+                      }}
+                      className="grid gap-2 rounded-2xl border border-[#E8DEC8] bg-[#FAF8F5] p-3.5 sm:grid-cols-6"
+                    >
+                      <input
+                        type="text"
+                        required
+                        placeholder="Cover ID (e.g. COV-2610)"
+                        value={newCoverId}
+                        onChange={(e) => setNewCoverId(e.target.value)}
+                        className="rounded-xl border border-[#E8DEC8] bg-white px-2.5 py-1.5 text-xs font-bold"
+                      />
+                      <input
+                        type="text"
+                        required
+                        placeholder="Head Pilgrim Name"
+                        value={newCoverName}
+                        onChange={(e) => setNewCoverName(e.target.value)}
+                        className="rounded-xl border border-[#E8DEC8] bg-white px-2.5 py-1.5 text-xs font-bold"
+                      />
+                      <input
+                        type="number"
+                        min={1}
+                        required
+                        placeholder="Pax"
+                        value={newCoverPax}
+                        onChange={(e) => setNewCoverPax(Number(e.target.value))}
+                        className="rounded-xl border border-[#E8DEC8] bg-white px-2.5 py-1.5 text-xs font-bold"
+                      />
+                      <select
+                        aria-label="Cover Building"
+                        value={newCoverBldg}
+                        onChange={(e) => setNewCoverBldg(Number(e.target.value))}
+                        className="rounded-xl border border-[#E8DEC8] bg-white px-2.5 py-1.5 text-xs font-bold"
+                      >
+                        {state.buildings.map((b) => (
+                          <option key={b.buildingNo} value={b.buildingNo}>
+                            Bldg #{String(b.buildingNo).padStart(2, '0')}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="date"
+                        aria-label="Arrival Date"
+                        value={newCoverArr}
+                        onChange={(e) => setNewCoverArr(e.target.value)}
+                        className="rounded-xl border border-[#E8DEC8] bg-white px-2 py-1.5 text-xs font-bold"
+                      />
+                      <div className="flex gap-1.5">
+                        <input
+                          type="date"
+                          aria-label="Departure Date"
+                          value={newCoverDep}
+                          onChange={(e) => setNewCoverDep(e.target.value)}
+                          className="flex-1 rounded-xl border border-[#E8DEC8] bg-white px-2 py-1.5 text-xs font-bold"
+                        />
+                        <button
+                          type="submit"
+                          className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-extrabold text-white"
+                        >
+                          Save
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs">
                       <thead className="bg-[#240436] text-[#FBBF24]">
                         <tr>
                           <th className="px-3 py-2.5">Cover ID</th>
-                          <th className="px-3 py-2.5">Head Pilgrim</th>
-                          <th className="px-3 py-2.5">Bldg</th>
-                          <th className="px-3 py-2.5">Movement</th>
+                          <th className="px-3 py-2.5">Head Pilgrim (Pax)</th>
+                          <th className="px-3 py-2.5">Building</th>
+                          <th className="px-3 py-2.5">Dates (Arr → Dep)</th>
+                          <th className="px-3 py-2.5">Buffet Status</th>
                           <th className="px-3 py-2.5">Payment</th>
-                          <th className="px-3 py-2.5">Thermos Tiffin</th>
+                          <th className="px-3 py-2.5 text-right">Actions</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#E8DEC8] bg-white">
-                        {filteredCovers.map((c) => (
+                        {filteredCovers.map((c) => {
+                          const coverStatus = getCoverDateStatus(c, todayStr);
+                          return (
                           <tr key={c.coverId}>
-                            <th className="px-3 py-2.5 font-extrabold text-[#240436]">{c.coverId}</th>
-                            <td className="px-3 py-2.5">{c.headName} ({c.groupSize})</td>
-                            <td className="px-3 py-2.5">#{c.buildingNo}</td>
-                            <td className="px-3 py-2.5">
+                            <th className="whitespace-nowrap px-3 py-2.5 font-extrabold text-[#240436]">{c.coverId}</th>
+                            <td className="px-3 py-2.5 font-semibold">{c.headName} ({c.groupSize} Pax)</td>
+                            <td className="whitespace-nowrap px-3 py-2.5 font-bold">Bldg #{String(c.buildingNo).padStart(2, '0')}</td>
+                            <td className="whitespace-nowrap px-3 py-2.5 text-[11px] text-slate-600">
+                              {c.arrivalDate || '—'} → {c.departureDate || '—'}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2.5">
                               <button
                                 type="button"
                                 onClick={() =>
@@ -2429,16 +2744,26 @@ export default function MasterAdminPage() {
                                     awayMadinah: !c.awayMadinah,
                                   })
                                 }
-                                className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-                                  c.awayMadinah
+                                className={`whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                                  coverStatus === 'In Madinah / Ziyarat'
                                     ? 'bg-amber-100 text-amber-950'
+                                    : coverStatus === 'Upcoming'
+                                    ? 'bg-sky-100 text-sky-900'
+                                    : coverStatus === 'Departed'
+                                    ? 'bg-slate-200 text-slate-700'
                                     : 'bg-emerald-100 text-emerald-900'
                                 }`}
                               >
-                                {c.awayMadinah ? '✈️ Away (Madinah)' : '✓ In Azizia'}
+                                {coverStatus === 'In Madinah / Ziyarat'
+                                  ? '✈️ In Madinah / Ziyarat'
+                                  : coverStatus === 'Upcoming'
+                                  ? '🗓️ Upcoming'
+                                  : coverStatus === 'Departed'
+                                  ? '✓ Departed'
+                                  : '🟢 In Azizia'}
                               </button>
                             </td>
-                            <td className="px-3 py-2.5">
+                            <td className="whitespace-nowrap px-3 py-2.5">
                               <button
                                 type="button"
                                 onClick={() =>
@@ -2448,33 +2773,26 @@ export default function MasterAdminPage() {
                                     paymentStatus: c.paymentStatus === 'Paid' ? '50% Advance' : 'Paid',
                                   })
                                 }
-                                className="rounded-full bg-[#F4EFE6] px-2.5 py-0.5 font-bold"
+                                className="whitespace-nowrap rounded-full bg-[#F4EFE6] px-2.5 py-0.5 font-bold"
                               >
                                 {c.paymentStatus}
                               </button>
                             </td>
-                            <td className="px-3 py-2.5">
+                            <td className="whitespace-nowrap px-3 py-2.5 text-right">
                               <button
                                 type="button"
+                                aria-label={`Delete ${c.coverId}`}
                                 onClick={() =>
-                                  dispatchAction({
-                                    type: 'UPDATE_COVER_PACKAGE',
-                                    coverId: c.coverId,
-                                    tiffinStatus: c.tiffinStatus === 'Issued' ? 'Pending' : 'Issued',
-                                  })
+                                  dispatchAction({ type: 'DELETE_COVER_PACKAGE', coverId: c.coverId })
                                 }
-                                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-bold ${
-                                  c.tiffinStatus === 'Issued'
-                                    ? 'bg-emerald-600 text-white'
-                                    : 'bg-rose-100 text-rose-800'
-                                }`}
+                                className="rounded-lg bg-rose-50 p-1.5 text-rose-700 hover:bg-rose-100"
                               >
-                                <Package className="h-3 w-3" />
-                                {c.tiffinStatus}
+                                <Trash2 className="h-3.5 w-3.5" />
                               </button>
                             </td>
                           </tr>
-                        ))}
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -2857,64 +3175,78 @@ export default function MasterAdminPage() {
             </div>
           )}
 
-          {/* TAB 7: 1-CLICK DAILY ADMIN EXECUTIVE REPORT (/admin?tab=reports) */}
+          {/* TAB 7: 1-CLICK DAILY ADMIN EXECUTIVE & DAY-WISE VARIANCE REPORT (/admin?tab=reports) */}
           {activeTab === 'reports' && (() => {
             const report = compileDailyExecutiveReport(state, reportDate);
+            const variance = computeDayWiseVarianceReport({
+              buildings: state.buildings,
+              inventory: state.inventory,
+              simpleAlerts,
+              dateStr: reportDate,
+              mealFilter: varianceMealFilter,
+              ratios: state.paxRatios ?? DEFAULT_PAX_RATIOS,
+            });
+            const varianceWhatsApp = formatVarianceWhatsAppSummary(variance);
             const whatsappText = formatExecutiveWhatsAppReport(report, cmsDraft.brandName);
+            const todayIso = new Date().toISOString().slice(0, 10);
+            const yesterdayDateObj = new Date(`${todayIso}T00:00:00Z`);
+            yesterdayDateObj.setUTCDate(yesterdayDateObj.getUTCDate() - 1);
+            const yesterdayIso = yesterdayDateObj.toISOString().slice(0, 10);
 
-            const handleDownloadCsv = () => {
-              const csv = generateExecutiveCsv(state, reportDate);
-              const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-              const url = URL.createObjectURL(blob);
-              const a = document.createElement('a');
-              a.href = url;
-              a.download = `faith-food-daily-report-${reportDate}.csv`;
-              a.click();
-              URL.revokeObjectURL(url);
-              showToast(`Downloaded CSV report for ${reportDate}`);
-            };
+            const filteredVarianceRows = variance.rows.filter((r) => {
+              if (varianceStatusFilter === 'ALL') return true;
+              return r.status === varianceStatusFilter;
+            });
 
             return (
               <div className="space-y-6">
-                {/* Report Header, Date Picker & 3-Format 1-Click Export Controls */}
+                {/* Report Header, Date Picker, Meal Filter & 3 One-Tap Export Controls */}
                 <div className="glass-card flex flex-wrap items-center justify-between gap-3 rounded-3xl border-2 border-[#240436] p-5">
                   <div>
                     <span className="rounded-full bg-[#FBBF24] px-2.5 py-0.5 text-[10px] font-extrabold text-[#160222]">
-                      {cmsDraft.brandName.toUpperCase()} • EXECUTIVE BRIEF
+                      {cmsDraft.brandName.toUpperCase()} • DIRECT BUFFET VARIANCE REPORT
                     </span>
                     <h2 className="mt-1 font-serif-display text-xl font-extrabold text-[#240436]">
-                      Daily Admin Executive Report
+                      Automated Day-Wise Shortage &amp; Excess Report
                     </h2>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setReportDate(todayIso)}
+                      className={`rounded-xl px-2.5 py-1.5 text-xs font-extrabold ${
+                        reportDate === todayIso ? 'bg-[#240436] text-[#FBBF24]' : 'border border-[#E8DEC8] bg-white text-[#240436]'
+                      }`}
+                    >
+                      Today
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReportDate(yesterdayIso)}
+                      className={`rounded-xl px-2.5 py-1.5 text-xs font-extrabold ${
+                        reportDate === yesterdayIso ? 'bg-[#240436] text-[#FBBF24]' : 'border border-[#E8DEC8] bg-white text-[#240436]'
+                      }`}
+                    >
+                      Yesterday
+                    </button>
                     <input
                       type="date"
                       aria-label="Report Date"
                       value={reportDate}
                       onChange={(e) => setReportDate(e.target.value)}
-                      className="rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-bold"
+                      className="rounded-xl border border-[#E8DEC8] bg-white px-3 py-1.5 text-xs font-bold"
                     />
                     <button
                       type="button"
-                      onClick={() => {
-                        if (typeof navigator !== 'undefined' && navigator.clipboard) {
-                          navigator.clipboard.writeText(whatsappText).catch(() => {});
-                        }
-                        showToast('Copied WhatsApp Executive Report to clipboard!');
+                      onClick={async () => {
+                        await exportVarianceReportXlsx(variance);
+                        showToast(`Exported Excel (.xlsx) variance report for ${reportDate}`);
                       }}
-                      className="rounded-xl bg-[#240436] px-3 py-2 text-xs font-extrabold text-[#FBBF24]"
-                    >
-                      Copy Report
-                    </button>
-                    <a
-                      href={`https://wa.me/?text=${encodeURIComponent(whatsappText)}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-extrabold text-white hover:bg-emerald-700"
                     >
-                      <MessageCircle className="h-4 w-4" />
-                      Send to WhatsApp
-                    </a>
+                      <Download className="h-4 w-4" />
+                      📊 Export Excel (.xlsx)
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
@@ -2922,17 +3254,151 @@ export default function MasterAdminPage() {
                       }}
                       className="rounded-xl bg-[#FBBF24] px-3 py-2 text-xs font-extrabold text-[#160222]"
                     >
-                      Print / PDF
+                      🖨️ Print / Save PDF
                     </button>
                     <button
                       type="button"
-                      onClick={handleDownloadCsv}
-                      className="inline-flex items-center gap-1 rounded-xl border border-[#E8DEC8] bg-white px-3 py-2 text-xs font-extrabold text-[#240436]"
+                      onClick={() => {
+                        if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                          navigator.clipboard.writeText(varianceWhatsApp).catch(() => {});
+                        }
+                        showToast('Copied Day-Wise WhatsApp Variance Summary!');
+                      }}
+                      className="inline-flex items-center gap-1 rounded-xl bg-[#240436] px-3 py-2 text-xs font-extrabold text-[#FBBF24]"
                     >
-                      <Download className="h-4 w-4" />
-                      Download CSV / Excel
+                      <MessageCircle className="h-4 w-4" />
+                      📲 Copy WhatsApp Summary
                     </button>
                   </div>
+                </div>
+
+                {/* Meal Filter + 4 Top Summary Cards */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap gap-1.5">
+                    {(['Full Day', 'Breakfast', 'Lunch', 'Dinner'] as const).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setVarianceMealFilter(m)}
+                        className={`rounded-full px-3.5 py-1.5 text-xs font-extrabold transition ${
+                          varianceMealFilter === m
+                            ? 'bg-[#240436] text-[#FBBF24]'
+                            : 'border border-[#E8DEC8] bg-white text-[#240436]'
+                        }`}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        { id: 'ALL' as const, label: 'All 30' },
+                        { id: 'SHORTAGE' as const, label: `Shortage Only (${variance.shortageBuildingCount})` },
+                        { id: 'EXCESS' as const, label: `Excess Only (${variance.excessBuildingCount})` },
+                        { id: 'BALANCED' as const, label: 'Balanced' },
+                      ]
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setVarianceStatusFilter(f.id)}
+                        className={`rounded-full px-3 py-1 text-[11px] font-extrabold ${
+                          varianceStatusFilter === f.id
+                            ? 'bg-[#FBBF24] text-[#160222]'
+                            : 'border border-[#E8DEC8] bg-white text-[#240436]'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 4 Top Summary Cards */}
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div className="glass-card rounded-2xl p-4">
+                    <p className="text-[11px] font-bold text-[#531274]">Total Dispatched (Pax)</p>
+                    <p className="font-serif-display text-2xl font-extrabold text-[#240436]">
+                      {variance.totalDispatchedPax.toLocaleString()}
+                    </p>
+                  </div>
+                  <div className="rounded-2xl border border-red-300 bg-red-50 p-4">
+                    <p className="text-[11px] font-bold text-red-700">Total Shortage (+Pax)</p>
+                    <p className="font-serif-display text-2xl font-extrabold text-red-700">
+                      +{variance.totalShortagePax.toLocaleString()}
+                    </p>
+                    <p className="text-[10px] font-bold text-red-800">
+                      {variance.shortageBuildingCount} Building(s)
+                    </p>
+                  </div>
+                  <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4">
+                    <p className="text-[11px] font-bold text-amber-900">Total Excess / Leftover</p>
+                    <p className="font-serif-display text-2xl font-extrabold text-amber-900">
+                      -{variance.totalExcessPax.toLocaleString()}
+                    </p>
+                    <p className="text-[10px] font-bold text-amber-900">
+                      {variance.overallWastagePct.toFixed(1)}% Wastage
+                    </p>
+                  </div>
+                  <div className="rounded-2xl border border-emerald-300 bg-emerald-50 p-4">
+                    <p className="text-[11px] font-bold text-emerald-800">Net Actual Consumed (Pax)</p>
+                    <p className="font-serif-display text-2xl font-extrabold text-emerald-800">
+                      {variance.netActualConsumedPax.toLocaleString()}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Exception-First 30-Building Variance Table */}
+                <div className="table-wrapper glass-card rounded-3xl p-2">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-[#240436] text-[#FBBF24]">
+                      <tr>
+                        <th className="px-3 py-3">Building</th>
+                        <th className="px-3 py-3">Active Hajjis</th>
+                        <th className="px-3 py-3">Dispatched (Pax)</th>
+                        <th className="px-3 py-3">Shortage (+Pax)</th>
+                        <th className="px-3 py-3">Excess / Leftover (-Pax)</th>
+                        <th className="px-3 py-3">Actual Consumed</th>
+                        <th className="px-3 py-3">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E8DEC8] bg-white">
+                      {filteredVarianceRows.map((r) => (
+                        <tr key={r.buildingNo} className="hover:bg-[#FAF8F5]">
+                          <th className="whitespace-nowrap px-3 py-2.5 font-extrabold text-[#240436]">
+                            Bldg #{String(r.buildingNo).padStart(2, '0')}
+                          </th>
+                          <td className="px-3 py-2.5">{r.activeHajjis}</td>
+                          <td className="px-3 py-2.5 font-bold">{r.dispatchedPax} Pax</td>
+                          <td className="px-3 py-2.5 font-extrabold text-red-700">
+                            {r.shortagePax > 0 ? `+${r.shortagePax} Pax` : '0'}
+                          </td>
+                          <td className="px-3 py-2.5 font-extrabold text-amber-800">
+                            {r.excessLeftoverPax > 0 ? `-${r.excessLeftoverPax} Pax (${r.wastagePct}%)` : '0'}
+                          </td>
+                          <td className="px-3 py-2.5 font-extrabold text-[#240436]">
+                            {r.actualConsumedPax} Pax
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5">
+                            {r.status === 'SHORTAGE' ? (
+                              <span className="inline-block whitespace-nowrap rounded-full bg-red-100 px-2.5 py-0.5 text-[10px] font-extrabold text-red-800">
+                                🔴 Shortage (+{r.shortagePax} Pax)
+                              </span>
+                            ) : r.status === 'EXCESS' ? (
+                              <span className="inline-block whitespace-nowrap rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-950">
+                                🟡 Excess (-{r.excessLeftoverPax} Pax)
+                              </span>
+                            ) : (
+                              <span className="inline-block whitespace-nowrap rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-900">
+                                🟢 Balanced
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
 
                 {/* Section 1: Executive Snapshot */}
@@ -2956,8 +3422,18 @@ export default function MasterAdminPage() {
                   <div className="glass-card rounded-2xl p-4">
                     <p className="text-[11px] font-bold text-[#531274]">Overall Wastage %</p>
                     <p className="font-serif-display text-2xl font-extrabold text-emerald-700">
-                      {report.executiveSnapshot.overallWastagePct}%
+                      {variance.overallWastagePct.toFixed(1)}%
                     </p>
+                    <div className="mt-1 flex gap-2">
+                      <a
+                        href={`https://wa.me/?text=${encodeURIComponent(whatsappText)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[10px] font-extrabold text-emerald-700 underline"
+                      >
+                        Share Full Executive Brief →
+                      </a>
+                    </div>
                   </div>
                 </div>
 

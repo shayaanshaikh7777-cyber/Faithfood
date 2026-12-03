@@ -12,6 +12,8 @@ import {
 } from '@/types/faithfood';
 import { DAYS_OF_WEEK, DEFAULT_PAX_RATIOS, getSaudiTimeInfo } from './seedData';
 import { estimateAlertShortagePax } from './inventoryUtils';
+import { getCoverDateStatus } from './coverImportUtils';
+import type { BuildingVarianceRow } from './varianceReportUtils';
 
 export function isBuildingAwayToday(b: BuildingInfo, todayStr: string): boolean {
   if (b.awayMadinah) return true;
@@ -27,10 +29,13 @@ export function getEffectiveActiveHajjis(
   todayStr: string
 ): number {
   if (isBuildingAwayToday(b, todayStr)) return 0;
-  const awayCoverPax = coverPackages
-    .filter((c) => c.buildingNo === b.buildingNo && c.awayMadinah)
-    .reduce((sum, c) => sum + c.groupSize, 0);
-  return Math.max(0, b.activeHajjis - awayCoverPax);
+  const bCovers = coverPackages.filter((c) => c.buildingNo === b.buildingNo);
+  if (bCovers.length > 0) {
+    return bCovers
+      .filter((c) => getCoverDateStatus(c, todayStr) === 'In Azizia')
+      .reduce((sum, c) => sum + Math.max(0, Number(c.groupSize || 0)), 0);
+  }
+  return Math.max(0, b.activeHajjis);
 }
 
 export function getEffectiveHajjMode(state: FaithFoodState, todayStr: string): HajjModeConfig {
@@ -55,12 +60,7 @@ export function getTomorrowDayName(): DayOfWeek {
 
 export function isHighDemandMeal(menu: WeeklyMenu, day: DayOfWeek, meal: MealType): boolean {
   const dishes = menu[day]?.[meal] ?? [];
-  return dishes.some(
-    (d) =>
-      d.demandType === 'High-Demand' ||
-      d.tag === 'Signature' ||
-      /biryani|mutton|korma|nihari|halwa|gulab|kheer|sweet/i.test(d.name)
-  );
+  return dishes.some((d) => d.demandType === 'High-Demand');
 }
 
 export interface TomorrowIndentRow {
@@ -135,7 +135,8 @@ export function computeTomorrowIndentRows(
   state: FaithFoodState,
   meal: MealType,
   tomorrowDay: DayOfWeek,
-  manualOverrides: Record<number, number> = {}
+  manualOverrides: Record<number, number> = {},
+  todayVarianceRows?: BuildingVarianceRow[]
 ): TomorrowIndentRow[] {
   const todayStr = new Date().toISOString().slice(0, 10);
   const ratios = state.paxRatios ?? DEFAULT_PAX_RATIOS;
@@ -146,13 +147,18 @@ export function computeTomorrowIndentRows(
   return state.buildings.map((b) => {
     const isAway = isBuildingAwayToday(b, todayStr);
     const effectiveActiveHajjis = getEffectiveActiveHajjis(b, state.coverPackages, todayStr);
-    const { attendancePct, last3DayAvgPax, shortageCorrectionPax } = computeBuildingMealAttendancePct(
-      b,
-      state.inventory,
-      state.alerts,
-      meal,
-      ratios
-    );
+    const { attendancePct, last3DayAvgPax, shortageCorrectionPax: invShortage } =
+      computeBuildingMealAttendancePct(b, state.inventory, state.alerts, meal, ratios);
+
+    const varRow = todayVarianceRows?.find((v) => v.buildingNo === b.buildingNo);
+    const varianceAdjustment = varRow
+      ? varRow.shortagePax > 0
+        ? Math.min(30, Math.round(varRow.shortagePax * 0.7))
+        : varRow.wastagePct > 10 && varRow.excessLeftoverPax > 5
+        ? -Math.min(25, Math.round(varRow.excessLeftoverPax * 0.5))
+        : 0
+      : 0;
+    const shortageCorrectionPax = varianceAdjustment !== 0 ? varianceAdjustment : invShortage;
 
     let calculatedPax = 0;
     if (isAway) {

@@ -14,6 +14,8 @@ import type { RealtimeChannel } from '@supabase/supabase-js';
 import {
   AlertStatus,
   CmsConfig,
+  CoverPackageRecord,
+  DayOfWeek,
   EmergencyAlert,
   FaithFoodState,
   HajjModeConfig,
@@ -111,6 +113,16 @@ type ActionPayload =
       coverId: string;
       paymentStatus?: '50% Advance' | 'Paid';
       tiffinStatus?: 'Issued' | 'Pending';
+    }
+  | { type: 'IMPORT_COVER_PACKAGES'; records: CoverPackageRecord[]; replace?: boolean }
+  | { type: 'UPSERT_COVER_PACKAGE'; record: CoverPackageRecord }
+  | { type: 'DELETE_COVER_PACKAGE'; coverId: string }
+  | {
+      type: 'TOGGLE_DISH_DEMAND_TYPE';
+      day: DayOfWeek;
+      meal: MealType;
+      dishId: string;
+      demandType: 'Regular' | 'High-Demand';
     }
   | { type: 'UPSERT_STAFF'; member: StaffMember }
   | { type: 'TOGGLE_STAFF_ACTIVE'; staffId: string }
